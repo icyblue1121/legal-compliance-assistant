@@ -1,0 +1,193 @@
+"""前台核心审核接口（无需鉴权）"""
+import os
+import uuid
+import base64
+from pathlib import Path
+from typing import Optional
+
+from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, BackgroundTasks
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
+from app.db import get_db
+from app.models.project import Project
+from app.models.query import Query
+from app.services import llm, knowledge, risk, alert
+
+UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "/app/uploads")
+ALLOWED_TYPES = {
+    "application/pdf": "pdf",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
+    "application/msword": "doc",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": "xlsx",
+    "application/vnd.ms-excel": "xls",
+    "image/jpeg": "jpg",
+    "image/png": "png",
+    "image/webp": "webp",
+}
+IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
+
+router = APIRouter(tags=["query"])
+
+
+@router.get("/projects")
+async def list_projects(db: AsyncSession = Depends(get_db)):
+    result = await db.execute(
+        select(Project.id, Project.name).where(Project.is_archived == False)
+    )
+    rows = result.all()
+    return [{"id": str(r.id), "name": r.name} for r in rows]
+
+
+@router.post("/query")
+async def submit_query(
+    background_tasks: BackgroundTasks,
+    project_id: str = Form(...),
+    text: Optional[str] = Form(None),
+    files: list[UploadFile] = File(default=[]),
+    db: AsyncSession = Depends(get_db),
+):
+    # 验证项目存在
+    proj_result = await db.execute(
+        select(Project).where(Project.id == uuid.UUID(project_id), Project.is_archived == False)
+    )
+    project = proj_result.scalar_one_or_none()
+    if not project:
+        raise HTTPException(status_code=404, detail="项目不存在")
+
+    if not text and not files:
+        raise HTTPException(status_code=400, detail="请提供文字内容或上传文件")
+
+    # 处理上传文件（Vision 仅支持单图：仅首张图片进入 LLM，其余图片仍保存并在 warnings 中提示）
+    saved_paths = []
+    input_text_parts = [text] if text else []
+    image_b64 = None
+    image_media_type = "image/jpeg"
+    image_file_count = 0
+
+    for upload in files[:5]:  # 最多5个
+        content_type = upload.content_type or ""
+        if content_type not in ALLOWED_TYPES:
+            raise HTTPException(status_code=400, detail=f"不支持的文件类型: {upload.filename}")
+
+        content = await upload.read()
+        if len(content) > 20 * 1024 * 1024:
+            raise HTTPException(status_code=400, detail=f"文件过大（最大20MB）: {upload.filename}")
+
+        # 保存文件
+        save_dir = Path(UPLOAD_DIR) / project_id
+        save_dir.mkdir(parents=True, exist_ok=True)
+        file_id = str(uuid.uuid4())
+        suffix = Path(upload.filename or "").suffix or f".{ALLOWED_TYPES[content_type]}"
+        save_path = save_dir / f"{file_id}{suffix}"
+        with open(save_path, "wb") as f:
+            f.write(content)
+        saved_paths.append(str(save_path))
+
+        if content_type in IMAGE_TYPES:
+            image_file_count += 1
+            # 图片：仅首张转 base64 传给 Vision API（与 llm.call_llm 单图能力一致）
+            if image_b64 is None:
+                image_b64 = base64.b64encode(content).decode()
+                image_media_type = content_type
+        else:
+            # 文档：解析文字加入 prompt
+            from app.services.file_parser import parse_file
+            try:
+                parsed = parse_file(str(save_path))
+                input_text_parts.append(f"【文件：{upload.filename}】\n{parsed[:3000]}")
+            except Exception as e:
+                input_text_parts.append(f"【文件：{upload.filename} 解析失败: {e}】")
+
+    warnings: list[str] = []
+    if image_file_count > 1:
+        warnings.append(
+            f"已上传 {image_file_count} 张图片：当前 AI 视觉审核仅处理首张图片，其余图片已保存，请在后台查看或拆分多次提交。"
+        )
+
+    full_input = "\n\n".join(input_text_parts)
+
+    # RAG 检索
+    rag_chunks = []
+    try:
+        rag_chunks = await knowledge.search(db, project_id, full_input)
+    except Exception:
+        pass
+    rag_context = "\n\n".join(rag_chunks)
+
+    # 关键词检测
+    kw_triggered, triggered_kws = await risk.check_keywords(db, project_id, full_input)
+
+    # LLM 审核（未配置 API Key 时服务内降级为启发式结果，不抛错）
+    ai_response = await llm.call_llm(
+        db,
+        full_input,
+        rag_context,
+        image_b64,
+        image_media_type,
+        rag_chunks=rag_chunks,
+        triggered_keywords=triggered_kws or [],
+    )
+    if ai_response.get("degraded"):
+        warnings.append(
+            "当前未配置 LLM API Key，已使用关键词与规则引擎进行简化风险评估，结果仅供参考；"
+            "配置后可获得完整 AI 审核与视觉解读。"
+        )
+
+    # 注入 RAG 来源
+    if rag_chunks and not ai_response.get("rag_sources"):
+        ai_response["rag_sources"] = [
+            chunk.split("]\n")[0].replace("[来源：", "")
+            for chunk in rag_chunks[:3]
+        ]
+
+    ai_score = ai_response.get("risk_score", 50)
+    requires_review, risk_level = await risk.determine_risk(
+        db, project_id, ai_score, kw_triggered
+    )
+    ai_response["risk_level"] = risk_level
+
+    # 写入数据库
+    query_record = Query(
+        project_id=uuid.UUID(project_id),
+        input_text=full_input[:2000],
+        file_paths=saved_paths or None,
+        ai_response=ai_response,
+        risk_score=ai_score,
+        risk_level=risk_level,
+        keyword_triggered=kw_triggered,
+        triggered_keywords=triggered_kws or None,
+        requires_review=requires_review,
+        status="pending" if requires_review else "reviewed",
+    )
+    db.add(query_record)
+    await db.commit()
+    await db.refresh(query_record)
+
+    # 异步发送告警（不阻塞响应）
+    if requires_review:
+        background_tasks.add_task(
+            alert.send_high_risk_alert,
+            project.name, str(query_record.id),
+            full_input[:100], ai_score,
+            project.alert_emails or [],
+        )
+
+    _risk_code_map = {"高": "HIGH", "中": "MEDIUM", "低": "LOW"}
+    _hit_clauses = []
+    for v in ai_response.get("violations") or []:
+        if isinstance(v, dict) and v.get("law_ref"):
+            ref = str(v["law_ref"]).strip()
+            if ref and ref not in _hit_clauses:
+                _hit_clauses.append(ref)
+
+    return {
+        "query_id": str(query_record.id),
+        **ai_response,
+        "requires_review": requires_review,
+        "keyword_triggered": kw_triggered,
+        "triggered_keywords": triggered_kws or [],
+        "risk_level_code": _risk_code_map.get(risk_level, risk_level),
+        "hit_clauses": _hit_clauses,
+        "warnings": warnings,
+    }
