@@ -1,9 +1,8 @@
 # 产品需求文档（PRD）
 # 法务合规审核助手 Legal Compliance Assistant
 
-**版本**：v1.0  
+**版本**：v1.1  
 **日期**：2026-04-09  
-**状态**：待评审
 
 ---
 
@@ -26,25 +25,38 @@
 
 ### 1.1 背景
 
-公司法务部门需要对广告文案和游戏运营活动进行合规审核，现有流程依赖人工逐条比对法规，效率低且存在遗漏风险。本产品借助 LLM + RAG 技术，将合规规则、历史案例、法规条文向量化，实现自动化结构化审核，并提供后台人工介入机制。
+公司法务部门经常需要对广告文案和游戏运营活动进行合规审核，现有流程依赖人工逐条比对法规，效率低且存在遗漏风险。本产品借助 LLM + RAG 技术，将合规规则、历史案例、法规条文向量化，实现自动化结构化审核，并提供后台人工介入机制。此外还可以整合进项目管理流程和小闪聊天对话，便于研发和发行团队随时检查活动设计与宣传文案是否有法律风险。
 
 ### 1.2 产品定位
 
 - **类型**：公司内网工具，不对外提供服务
 - **核心价值**：广告文案合规初审自动化 + 游戏运营合规问答
-- **使用场景**：法务/运营人员提交内容获取合规意见，法务负责人在后台处理高风险问题
+- **使用场景**：运营人员提交内容获取合规意见，法务负责人在后台处理高风险问题
 
 ### 1.3 核心特性
 
 | 特性 | 说明 |
 |------|------|
 | 多模态输入 | 支持纯文字、图片（海报/banner）、文件（PDF/Word/Excel）上传 |
-| RAG 增强回复 | 基于本地向量数据库检索相关法规/案例，提升回复准确性 |
+| RAG 增强回复 | LLM基础上结合本地向量数据库检索相关法规/案例，提升回复准确性 |
 | 结构化输出 | 统一格式输出风险等级、违规点、法条引用、修改建议 |
 | 多项目管理 | 按业务线/产品隔离知识库和审核记录 |
 | 高风险告警 | 双重过滤（AI 评分 + 关键词）触发后台红点 + 邮件通知 |
 | 人工介入 | 管理员可对 AI 回复附加人工意见（不覆盖原回复） |
 | 全配置化 | 所有外部 API 密钥、模型参数均可在后台 UI 中配置，无需修改代码 |
+| 多服务方式 | 前台同时支持 Web 页面与 API 接入，便于嵌入项目管理软件和 IM 机器人 |
+
+### 1.4 产品服务方式
+
+产品提供双通道服务，统一复用同一套审核引擎与风险规则：
+
+- **Web 服务（人机交互）**：面向运营、法务在浏览器中直接提交审核、查看历史与人工意见。
+- **API 服务（系统集成）**：面向其他系统调用（如 Jira、禅道、飞书/企业微信机器人、内部流程平台），用于将合规审核能力嵌入既有业务流。
+
+API 接入目标：
+- 在项目管理软件中，提交需求/活动单时自动触发合规预审。
+- 在 IM 聊天机器人中，通过命令或消息转发触发即时合规问答。
+- 在 CI/CD 或活动发布流程中，作为发布前合规检查节点。
 
 ---
 
@@ -95,7 +107,29 @@
 ```
 
 - **高风险提示**：风险等级为"高"时，页面显示醒目提示："本内容已标记为高风险，法务人员将跟进处理"
-- **历史记录**：前台不展示历史记录（后台查看）
+
+#### 3.1.3 左侧历史查询记录（常驻）
+
+查询页采用左右布局：左侧历史记录栏 + 右侧当前会话区。左侧栏常驻显示，不随新建会话清空。
+
+左侧历史列表字段：
+- 所属项目名称
+- 查询时间（YYYY-MM-DD HH:mm）
+- 查询内容摘要（前 40~60 字）
+- 风险等级标识（高/中/低）
+- 人工审核更新红点（见下）
+
+交互规则：
+- **默认列表**：显示“未归档”历史记录，按时间倒序
+- **查看详情**：点击任一历史项，在右侧加载该条完整问答与结构化审核结果
+- **归档（删除）**：支持单条归档；归档后从默认列表移除
+- **查看已归档**：支持切换到“已归档”视图查看历史归档记录
+- **取消归档**：已归档记录支持恢复到默认列表
+
+人工审核更新红点规则：
+- 当后台审核员新增人工批注/更新审核结论后，该历史记录在前台左侧显示红点
+- 用户点击进入该记录详情后，红点自动清除（标记为已读）
+- 红点仅代表“有新的人工审核更新”，不改变原 AI 评分与原始回复内容
 
 ---
 
@@ -166,12 +200,17 @@
 
 #### 3.2.6 知识库管理
 
-按项目隔离，每个项目独立知识库：
+采用“统一文档池 + 项目分配”模式，不再要求按项目重复上传：
 
-- **文件列表**：文件名、格式、大小、上传时间、索引状态（待索引/索引中/已索引/索引失败）、分块数
+- **文件列表（后台统一视图）**：文件名、格式、大小、上传时间、处理状态、已分配项目
+- **处理状态**：待处理/处理中/已处理/处理失败（支持失败原因展示）
 - **上传文件**：拖拽或点击上传，支持 PDF/DOCX/XLSX，单次最多 20 个文件
-- **重新索引**：对已上传文件重新执行向量化
-- **删除文件**：删除文件及对应向量数据
+- **项目分配（勾选）**：
+  - 支持分配到单个项目
+  - 支持分配到多个项目
+  - 支持一键分配到全部项目
+- **批量操作**：支持批量分配项目、批量取消分配、批量重新处理
+- **删除文件**：删除文档及对应向量数据，并同步解除全部项目关联
 - **全局关键词库**：系统级高风险关键词（所有项目共享），超级管理员维护
 
 #### 3.2.7 系统配置（超级管理员）
@@ -236,7 +275,7 @@
 
 ### 3.3 风险判断引擎
 
-#### 3.3.1 双重过滤逻辑
+#### 3.3.1 双重过滤逻辑（LLM 强依赖）
 
 ```
 输入内容
@@ -246,7 +285,7 @@
   · 命中任意关键词 → keyword_triggered = true
     ↓
 第二层：AI 评分
-  · LLM 返回 risk_score（0-100）
+  · LLM 返回 risk_score（0-100，强制 JSON）
     ↓
 风险等级判定：
   · risk_score >= project.risk_score_threshold（默认75）OR keyword_triggered
@@ -257,13 +296,70 @@
     → 低风险
 ```
 
-#### 3.3.2 AI Prompt 规范
+说明：
+- 系统不提供“无 LLM 降级打分”路径，`LLM_API_KEY` 与模型连通性为上线必选项。
+- 当 LLM 调用失败、超时、返回非 JSON 或字段缺失时，接口返回错误并要求重试/人工处理，不写入伪评分结果。
+
+#### 3.3.2 风险评分维度与权重设计（0-100）
+
+评分采用“主维度 + 子维度”加权累加，默认总分 100 分，默认高风险阈值 75 分。
+
+| 主维度 | 权重 | 子维度（细粒度） | 子权重 | 评分说明 |
+|------|------|-----------------|------|---------|
+| A. 法律违规确定性 | 35 | A1 明确违反禁止性条款 | 18 | 触及法律/监管“禁止性表述”直接高分 |
+|  |  | A2 违法事实可证实程度 | 10 | 是否存在可直接比对的违规证据链 |
+|  |  | A3 法条适用清晰度 | 7 | 法条是否明确、非争议适用 |
+| B. 处罚与执法暴露 | 20 | B1 监管处罚概率 | 10 | 被抽查、处罚、通报概率 |
+|  |  | B2 潜在处罚严重度 | 6 | 罚款、下架、整改、停业等影响 |
+|  |  | B3 平台治理触发概率 | 4 | 被平台限流、下架、封禁概率 |
+| C. 消费者损害与争议 | 20 | C1 误导性强度 | 8 | 对用户理解偏差的诱导程度 |
+|  |  | C2 用户损失可能性 | 7 | 资金、时间、权益损失风险 |
+|  |  | C3 投诉/舆情扩散风险 | 5 | 客诉与舆情放大概率 |
+| D. 传播范围与业务影响 | 15 | D1 曝光规模 | 6 | 投放渠道、触达人数、传播速度 |
+|  |  | D2 目标人群敏感性 | 5 | 未成年人、老年人等敏感群体 |
+|  |  | D3 活动周期与频次 | 4 | 高频/长期活动风险累积 |
+| E. 证据与合规完备性 | 10 | E1 宣称证明材料完备度 | 6 | 数据来源、检测报告、授权材料 |
+|  |  | E2 必要免责声明完备度 | 4 | 条件限制、适用范围、免责条款 |
+
+子维度打分规则（统一口径）：
+- 每个子维度取值：0（无风险）/ 0.25 / 0.5 / 0.75 / 1（高风险）
+- 子维度得分 = 子权重 × 风险系数
+- 总分 = 所有子维度得分之和，四舍五入为整数（0-100）
+
+#### 3.3.3 75 分阈值基准解释
+
+默认阈值 `project.risk_score_threshold = 75`，定义为“高概率需要法务介入，发布前必须复核”的分界线。
+
+建议解释口径：
+- `0-49`：低风险，可发布（建议优化）
+- `50-74`：中风险，建议修改后发布
+- `75-89`：高风险，必须人工复核，触发红点+邮件
+- `90-100`：严重高风险，建议阻断发布并优先处理
+
+阈值策略：
+- 项目可配置阈值，但默认值固定为 75
+- 未配置项目阈值时，回退全局 `DEFAULT_RISK_THRESHOLD=75`
+- 任何关键词命中可触发高风险通道（`requires_review=true`），但 `risk_score` 仍按维度模型计算并落库
+
+#### 3.3.4 评分输出与可解释性要求
+
+LLM 输出除 `risk_score` 外，必须包含评分解释字段（用于审计和复盘）：
+- `dimension_scores`：主维度得分（A-E）
+- `subdimension_scores`：子维度得分（A1-E2）
+- `score_rationale`：每个高分子维度的原因说明
+- `law_refs`：对应法条/规则引用
+
+后端落库要求：
+- 存储最终分数、风险等级、关键词命中、维度分解、法条证据、模型版本、时间戳
+- 支持后台按维度回放评分依据，避免“黑盒分数”
+
+#### 3.3.5 AI Prompt 规范
 
 系统 Prompt 包含：
 1. 角色定位（资深广告法/游戏监管合规专家）
 2. 输出格式约束（强制 JSON Schema）
 3. RAG 检索到的相关规则（动态注入）
-4. 风险评分说明（0-100，含评分维度）
+4. 风险评分说明（0-100，含主维度A-E与子维度A1-E2）
 
 输出 JSON Schema：
 
@@ -282,7 +378,34 @@
     "将「最低价」替换为具体金额或「优惠价」"
   ],
   "rag_sources": ["广告法合规手册_v3.pdf"],
-  "summary": "一句话总结"
+  "summary": "一句话总结",
+  "dimension_scores": {
+    "A": 28,
+    "B": 14,
+    "C": 12,
+    "D": 9,
+    "E": 6
+  },
+  "subdimension_scores": {
+    "A1": 15,
+    "A2": 8,
+    "A3": 5,
+    "B1": 7,
+    "B2": 4,
+    "B3": 3,
+    "C1": 5,
+    "C2": 4,
+    "C3": 3,
+    "D1": 4,
+    "D2": 3,
+    "D3": 2,
+    "E1": 4,
+    "E2": 2
+  },
+  "score_rationale": [
+    "A1高分：存在绝对化宣传并缺乏可验证依据",
+    "B1高分：涉及监管高频抽查类违规表述"
+  ]
 }
 ```
 
@@ -306,9 +429,13 @@
     ↓
 批量 Embedding（EMBEDDING_MODEL，可配置）
     ↓
-写入 ChromaDB（collection = f"project_{project_id}"）
+写入 ChromaDB（document_id 维度存储）
     ↓
-更新 knowledge_files 表（状态=已索引，chunk_count=N）
+更新 knowledge_files 表（状态=已处理，chunk_count=N）
+    ↓
+按勾选关系写入 knowledge_file_projects（单项目/多项目/全部项目）
+    ↓
+查询时按 project_id 过滤仅检索“已分配到该项目”的文档切片
 ```
 
 ---
@@ -349,6 +476,7 @@ CREATE TABLE projects (
 -- 提问/审核记录表
 CREATE TABLE queries (
     id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    visitor_id          VARCHAR(100),          -- 前台访客标识（用于隔离个人历史记录）
     project_id          UUID REFERENCES projects(id),
     input_text          TEXT,
     file_paths          TEXT[],                -- 上传文件存储路径
@@ -361,6 +489,10 @@ CREATE TABLE queries (
     human_notes         JSONB DEFAULT '[]',    -- [{author, content, created_at}]
     status              VARCHAR(20) DEFAULT 'pending', -- pending/reviewed/dismissed
     reviewed_by         VARCHAR(100),
+    is_archived         BOOLEAN DEFAULT false, -- 前台归档标记（逻辑删除）
+    archived_at         TIMESTAMPTZ,
+    last_human_note_at  TIMESTAMPTZ,           -- 最近一次人工审核更新时间
+    user_read_note_at   TIMESTAMPTZ,           -- 用户最近已读人工审核更新时间
     created_at          TIMESTAMPTZ DEFAULT NOW(),
     reviewed_at         TIMESTAMPTZ
 );
@@ -368,16 +500,25 @@ CREATE TABLE queries (
 -- 知识库文件表
 CREATE TABLE knowledge_files (
     id              UUID PRIMARY KEY DEFAULT gen_random_uuid(),
-    project_id      UUID REFERENCES projects(id),
     filename        VARCHAR(255) NOT NULL,
     file_type       VARCHAR(20),               -- pdf/docx/xlsx
     file_size       BIGINT,
     storage_path    TEXT NOT NULL,
     chunk_count     INT DEFAULT 0,
-    status          VARCHAR(20) DEFAULT 'pending', -- pending/indexing/indexed/failed
+    status          VARCHAR(20) DEFAULT 'pending', -- pending/processing/processed/failed
     error_message   TEXT,
     uploaded_at     TIMESTAMPTZ DEFAULT NOW(),
-    indexed_at      TIMESTAMPTZ
+    processed_at    TIMESTAMPTZ
+);
+
+-- 文档与项目分配关系表（多对多）
+CREATE TABLE knowledge_file_projects (
+    id                  UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    knowledge_file_id   UUID NOT NULL REFERENCES knowledge_files(id) ON DELETE CASCADE,
+    project_id          UUID NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    assigned_at         TIMESTAMPTZ DEFAULT NOW(),
+    assigned_by         VARCHAR(100),
+    UNIQUE (knowledge_file_id, project_id)
 );
 
 -- 系统配置表（KV）
@@ -414,12 +555,18 @@ CREATE TABLE admins (
 
 ## 5. API 接口规范
 
-### 5.1 前台接口（无需鉴权）
+### 5.1 前台接口（Web/API 共用）
 
 | 方法 | 路径 | 说明 |
 |------|------|------|
 | GET | `/api/projects` | 获取项目列表（仅返回 id、name） |
 | POST | `/api/query` | 提交审核请求 |
+| GET | `/api/query/history` | 获取未归档历史记录（按时间倒序） |
+| GET | `/api/query/history/archived` | 获取已归档历史记录 |
+| GET | `/api/query/{id}` | 获取单条历史记录详情 |
+| PUT | `/api/query/{id}/archive` | 归档（逻辑删除） |
+| PUT | `/api/query/{id}/unarchive` | 取消归档 |
+| PUT | `/api/query/{id}/read-review-update` | 标记人工审核更新为已读（清红点） |
 
 **POST /api/query 请求体（multipart/form-data）：**
 
@@ -444,6 +591,32 @@ files: File[]（可选）
 }
 ```
 
+**GET /api/query/history 响应字段（示例）：**
+
+```json
+[
+  {
+    "query_id": "uuid",
+    "project_id": "uuid",
+    "project_name": "XX活动",
+    "created_at": "2026-04-13T09:30:00Z",
+    "content_preview": "五一活动全网最低价...",
+    "risk_level": "高",
+    "risk_score": 87,
+    "has_unread_review_update": true
+  }
+]
+```
+
+说明：
+- 历史记录按 `visitor_id` 隔离，仅返回当前访客自己的查询历史
+- `has_unread_review_update=true` 时，前端左侧历史项显示红点
+
+前台服务方式说明：
+- Web 页面通过上述接口直接调用，完成查询、历史、归档等交互。
+- 外部系统可通过同一套 API 接入，建议使用 `X-Client-Source` 标识调用方（如 `jira-bot`、`feishu-bot`）以便审计追踪。
+- 对接 IM 机器人时，建议由中间层完成消息格式转换（机器人消息 <-> `/api/query` 请求/响应）。
+
 ### 5.2 后台接口（需 JWT 鉴权）
 
 | 方法 | 路径 | 权限 | 说明 |
@@ -458,10 +631,12 @@ files: File[]（可选）
 | GET | `/api/admin/queries/{id}` | 审核员+ | 记录详情 |
 | POST | `/api/admin/queries/{id}/notes` | 审核员+ | 添加人工批注 |
 | PUT | `/api/admin/queries/{id}/status` | 审核员+ | 更新状态 |
-| GET | `/api/admin/knowledge/{project_id}` | 超管 | 文件列表 |
-| POST | `/api/admin/knowledge/{project_id}/upload` | 超管 | 上传文件 |
-| POST | `/api/admin/knowledge/{project_id}/reindex/{file_id}` | 超管 | 重新索引 |
-| DELETE | `/api/admin/knowledge/{project_id}/{file_id}` | 超管 | 删除文件 |
+| GET | `/api/admin/knowledge/files` | 超管 | 文档池列表（支持按状态/项目筛选） |
+| POST | `/api/admin/knowledge/files/upload` | 超管 | 上传文档 |
+| PUT | `/api/admin/knowledge/files/{file_id}/assign` | 超管 | 分配项目（单个/多个/全部） |
+| PUT | `/api/admin/knowledge/files/{file_id}/unassign` | 超管 | 取消项目分配 |
+| POST | `/api/admin/knowledge/files/{file_id}/reprocess` | 超管 | 重新处理文档 |
+| DELETE | `/api/admin/knowledge/files/{file_id}` | 超管 | 删除文档 |
 | GET | `/api/admin/config` | 超管 | 获取系统配置（敏感字段脱敏） |
 | PUT | `/api/admin/config` | 超管 | 批量更新配置 |
 | GET | `/api/admin/keywords` | 审核员+ | 全局关键词列表 |
@@ -494,7 +669,8 @@ files: File[]（可选）
 
 - 数据库 PostgreSQL 每日自动备份到本地 `/backup` 目录
 - 知识库向量数据持久化存储（ChromaDB persist_directory）
-- LLM API 调用失败时返回明确错误提示，不返回空白页
+- LLM API 为强依赖：调用失败时接口返回明确错误提示，不返回降级评分结果
+- 启动与健康检查必须包含 LLM 连通性校验；未通过时系统标记为不可用
 
 ### 6.4 可维护性
 
@@ -650,6 +826,10 @@ legal-compliance-assistant/
 - [ ] 可上传 PDF/DOCX/XLSX 文件作为输入内容进行审核
 - [ ] 高风险结果在页面有明显提示
 - [ ] 提交后有加载状态，失败时显示友好错误提示
+- [ ] 查询页左侧常驻显示历史记录，包含项目、时间、内容摘要
+- [ ] 历史记录支持归档（逻辑删除）、查看已归档、取消归档
+- [ ] 历史记录被人工审核更新后显示红点；用户查看该记录后红点消失
+- [ ] 可查看、归档历史记录，有更新时红点高亮提示
 
 ### 10.2 后台
 
@@ -662,8 +842,10 @@ legal-compliance-assistant/
 
 ### 10.3 知识库
 
-- [ ] 可上传 PDF/DOCX/XLSX 文件，后台显示索引进度
-- [ ] 索引完成后，新的审核请求能检索到该文件内容
+- [ ] 可上传 PDF/DOCX/XLSX 文件，后台显示文档处理状态与上传时间
+- [ ] 文档可勾选分配到单个项目、多个项目和全部项目
+- [ ] 可按项目筛选查看已分配文档，并支持取消分配
+- [ ] 文档处理完成后，仅被分配到该项目的文档可被该项目检索
 - [ ] RAG 来源在回复中正确展示文件名
 
 ### 10.4 配置
@@ -671,13 +853,21 @@ legal-compliance-assistant/
 - [ ] 在系统配置页修改 LLM_API_KEY 后，下一次审核请求使用新密钥
 - [ ] API Key 在 UI 中脱敏展示（`sk-ant-***`）
 - [ ] 修改风险阈值后，新的审核请求按新阈值判断
+- [ ] 未配置或配置错误的 LLM 参数时，审核接口返回明确错误码与提示，不返回降级结果
 
-### 10.5 告警
+### 10.5 风险评分体系验收（新增）
+
+- [ ] 风险评分严格按 A-E 主维度与 A1-E2 子维度计算，权重总和为 100
+- [ ] 默认阈值 75 分下，`risk_score >= 75` 的记录均进入 `requires_review=true`
+- [ ] 后台详情页可展示维度分解（dimension/subdimension）与评分理由
+- [ ] 任意一条高风险记录可追溯到法条引用与具体子维度高分原因
+
+### 10.6 告警
 
 - [ ] 高风险记录产生时，后台看板角标实时更新
 - [ ] SMTP 配置正确时，高风险记录产生后发送告警邮件
 
-### 10.6 部署
+### 10.7 部署
 
 - [ ] `docker compose up -d` 一键启动全部服务
 - [ ] 首次启动自动执行数据库迁移
