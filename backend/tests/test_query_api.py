@@ -61,6 +61,9 @@ async def test_query_multi_image_returns_warnings(
     assert isinstance(body.get("warnings"), list)
     assert len(body["warnings"]) >= 1
     assert "首张" in body["warnings"][0]
+    reviews = body.get("image_reviews")
+    assert [item["review_status"] for item in reviews] == ["processed", "skipped"]
+    assert [item["source"] for item in reviews] == ["upload", "upload"]
 
 
 @pytest.mark.asyncio
@@ -110,6 +113,77 @@ async def test_query_single_image_no_multi_warning(
     assert r2.status_code == 200, r2.text
     body = r2.json()
     assert body.get("warnings") == []
+    assert body["image_reviews"][0]["source"] == "upload"
+    assert body["image_reviews"][0]["review_status"] == "processed"
+    assert body["image_reviews"][0]["filename"] == "one.jpg"
+
+
+@pytest.mark.asyncio
+async def test_query_url_with_image_falls_back_when_model_rejects_vision(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_with_image_fallback", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="",
+            text="这是网页中的全国第一宣传文案。",
+        )
+
+    async def fake_get_config(db, key: str):
+        values = {
+            "LLM_API_KEY": "test-key",
+            "LLM_PROVIDER": "openai",
+            "LLM_MODEL": "text-only-model",
+            "LLM_MAX_TOKENS": "2048",
+            "LLM_TEMPERATURE": "0.3",
+        }
+        return values.get(key)
+
+    call_has_image = []
+
+    async def fake_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_b64, media_type):
+        call_has_image.append(bool(image_b64))
+        if image_b64:
+            raise RuntimeError("unknown variant `image_url`, expected `text`")
+        assert "【网页URL】https://example.com/ad" in prompt
+        return {
+            "risk_score": 80,
+            "risk_level": "高",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "text fallback ok",
+        }
+
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.llm.get_config", fake_get_config)
+    monkeypatch.setattr("app.api.query.llm._call_openai", fake_openai)
+    monkeypatch.setattr("app.api.query.UPLOAD_DIR", str(tmp_path))
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+        files=[("files", ("poster.jpg", b"fake-jpeg", "image/jpeg"))],
+    )
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert call_has_image == [True, False]
+    assert body["vision_fallback"] is True
+    assert any("不支持图片视觉审核" in w for w in body["warnings"])
+    assert body["image_reviews"][0]["source"] == "upload"
+    assert body["image_reviews"][0]["review_status"] == "not_processed"
 
 
 @pytest.mark.asyncio
@@ -260,7 +334,25 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
     )
 
     assert r2.status_code == 200, r2.text
-    assert r2.json()["source_image_url"] == "https://example.com/hero.png"
+    body = r2.json()
+    assert body["source_image_url"] == "https://example.com/hero.png"
+    assert body["image_reviews"] == [
+        {
+            "source": "webpage",
+            "url": "https://example.com/hero.png",
+            "media_type": "image/png",
+            "width": 1200,
+            "height": 600,
+            "reason": "靠近页面首屏、命中主视觉/宣传/图像化文字语义",
+            "selected_for_review": True,
+            "review_status": "processed",
+            "note": "已送入 AI 视觉审核",
+        }
+    ]
+
+    detail = await http.get(f"/api/admin/queries/{body['query_id']}", headers=super_headers)
+    assert detail.status_code == 200, detail.text
+    assert detail.json()["ai_response"]["image_reviews"][0]["url"] == "https://example.com/hero.png"
 
 
 @pytest.mark.asyncio

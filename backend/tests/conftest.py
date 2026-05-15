@@ -49,6 +49,13 @@ def verify_database():
 
     raw = os.environ.get("TEST_DATABASE_URL") or os.environ.get("DATABASE_URL", "")
     u = urlparse(raw.replace("postgresql+asyncpg://", "postgresql://"))
+    db_name = (u.path or "").strip("/")
+    if "test" not in db_name.lower() and os.environ.get("ALLOW_NON_TEST_DATABASE") != "1":
+        pytest.fail(
+            "拒绝在非测试数据库上运行会重置 schema 的测试；"
+            "请将 TEST_DATABASE_URL 指向名称包含 test 的数据库，"
+            "或显式设置 ALLOW_NON_TEST_DATABASE=1。"
+        )
     host = u.hostname or "127.0.0.1"
     port = u.port or 5432
     try:

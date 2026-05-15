@@ -55,6 +55,25 @@ _HEURISTIC_RULES: list[tuple[str, str, str, str]] = [
     ("限时", "低", "《广告法》", "促销时限表述需真实，避免虚构「即将结束」等紧迫营销"),
 ]
 
+_VISION_UNSUPPORTED_MARKERS = (
+    "unknown variant `image_url`",
+    "expected `text`",
+    "image_url",
+    "does not support image",
+    "doesn't support image",
+    "vision",
+    "multimodal",
+)
+
+
+class LLMServiceError(RuntimeError):
+    """Raised when the configured LLM service cannot complete a text audit."""
+
+
+def _looks_like_vision_unsupported(exc: Exception) -> bool:
+    message = str(exc).lower()
+    return any(marker in message for marker in _VISION_UNSUPPORTED_MARKERS)
+
 
 def _rag_sources_from_chunks(rag_chunks: list[str]) -> list[str]:
     sources: list[str] = []
@@ -197,14 +216,27 @@ async def call_llm(
     if rag_context:
         full_prompt = f"【相关规则和案例参考】\n{rag_context}\n\n【待审核内容】\n{user_content}"
 
-    if provider == "anthropic":
-        return await _call_anthropic(
-            api_key, model, max_tokens, temperature, full_prompt, image_base64, image_media_type
+    async def _call_provider(image_payload: str | None) -> dict:
+        if provider == "anthropic":
+            return await _call_anthropic(
+                api_key, model, max_tokens, temperature, full_prompt, image_payload, image_media_type
+            )
+        # openai / azure_openai / custom 均走 openai SDK
+        return await _call_openai(
+            api_key, base_url, model, max_tokens, temperature, full_prompt, image_payload, image_media_type
         )
-    # openai / azure_openai / custom 均走 openai SDK
-    return await _call_openai(
-        api_key, base_url, model, max_tokens, temperature, full_prompt, image_base64, image_media_type
-    )
+
+    try:
+        return await _call_provider(image_base64)
+    except Exception as exc:
+        if image_base64 and _looks_like_vision_unsupported(exc):
+            try:
+                result = await _call_provider(None)
+            except Exception as retry_exc:
+                raise LLMServiceError("AI 审核服务调用失败，请检查模型配置或稍后重试") from retry_exc
+            result["vision_fallback"] = True
+            return result
+        raise LLMServiceError("AI 审核服务调用失败，请检查模型配置或稍后重试") from exc
 
 
 async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image_b64, media_type):

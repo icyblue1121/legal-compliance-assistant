@@ -69,6 +69,7 @@ async def submit_query(
     image_b64 = None
     image_media_type = "image/jpeg"
     image_file_count = 0
+    image_reviews: list[dict] = []
 
     for upload in files[:5]:  # 最多5个
         content_type = upload.content_type or ""
@@ -92,9 +93,25 @@ async def submit_query(
         if content_type in IMAGE_TYPES:
             image_file_count += 1
             # 图片：仅首张转 base64 传给 Vision API（与 llm.call_llm 单图能力一致）
+            selected_for_review = image_b64 is None
             if image_b64 is None:
                 image_b64 = base64.b64encode(content).decode()
                 image_media_type = content_type
+            image_reviews.append(
+                {
+                    "source": "upload",
+                    "filename": upload.filename or save_path.name,
+                    "path": str(save_path),
+                    "media_type": content_type,
+                    "selected_for_review": selected_for_review,
+                    "review_status": "selected" if selected_for_review else "skipped",
+                    "note": (
+                        "已作为本次 AI 视觉审核图片"
+                        if selected_for_review
+                        else "未送入视觉审核：当前仅支持单图，已优先审核首张图片"
+                    ),
+                }
+            )
         else:
             # 文档：解析文字加入 prompt
             from app.services.file_parser import parse_file
@@ -136,7 +153,25 @@ async def submit_query(
                     ]
                 )
             )
-            if image_b64 is None:
+            selected_for_review = image_b64 is None
+            image_reviews.append(
+                {
+                    "source": "webpage",
+                    "url": webpage_result.audit_image.url,
+                    "media_type": webpage_result.audit_image.media_type,
+                    "width": webpage_result.audit_image.width,
+                    "height": webpage_result.audit_image.height,
+                    "reason": webpage_result.audit_image.reason,
+                    "selected_for_review": selected_for_review,
+                    "review_status": "selected" if selected_for_review else "skipped",
+                    "note": (
+                        "已作为本次 AI 视觉审核图片"
+                        if selected_for_review
+                        else "未送入视觉审核：本次已优先审核上传图片"
+                    ),
+                }
+            )
+            if selected_for_review:
                 image_b64 = base64.b64encode(webpage_result.audit_image.content).decode()
                 image_media_type = webpage_result.audit_image.media_type
             else:
@@ -157,20 +192,39 @@ async def submit_query(
     kw_triggered, triggered_kws = await risk.check_keywords(db, project_id, full_input)
 
     # LLM 审核（未配置 API Key 时服务内降级为启发式结果，不抛错）
-    ai_response = await llm.call_llm(
-        db,
-        full_input,
-        rag_context,
-        image_b64,
-        image_media_type,
-        rag_chunks=rag_chunks,
-        triggered_keywords=triggered_kws or [],
-    )
+    try:
+        ai_response = await llm.call_llm(
+            db,
+            full_input,
+            rag_context,
+            image_b64,
+            image_media_type,
+            rag_chunks=rag_chunks,
+            triggered_keywords=triggered_kws or [],
+        )
+    except llm.LLMServiceError as e:
+        raise HTTPException(status_code=502, detail=str(e))
     if ai_response.get("degraded"):
         warnings.append(
             "当前未配置 LLM API Key，已使用关键词与规则引擎进行简化风险评估，结果仅供参考；"
             "配置后可获得完整 AI 审核与视觉解读。"
         )
+    if ai_response.get("vision_fallback"):
+        warnings.append(
+            "当前配置的 AI 模型不支持图片视觉审核，已自动改为纯文本审核；上传图片已保存，请人工查看图片内容。"
+        )
+    if image_reviews:
+        vision_processed = bool(image_b64) and not ai_response.get("degraded") and not ai_response.get("vision_fallback")
+        for item in image_reviews:
+            if not item.get("selected_for_review"):
+                continue
+            item["review_status"] = "processed" if vision_processed else "not_processed"
+            item["note"] = (
+                "已送入 AI 视觉审核"
+                if vision_processed
+                else "已选中图片，但当前模型未进行 AI 视觉读取"
+            )
+        ai_response["image_reviews"] = image_reviews
 
     # 注入 RAG 来源
     if rag_chunks and not ai_response.get("rag_sources"):
