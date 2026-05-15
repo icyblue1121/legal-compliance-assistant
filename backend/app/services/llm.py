@@ -226,7 +226,7 @@ async def call_llm(
     async def _call_provider(image_payloads: list[ImageInput]) -> dict:
         if provider == "anthropic":
             return await _call_anthropic(
-                api_key, model, max_tokens, temperature, full_prompt, image_payloads
+                api_key, base_url, model, max_tokens, temperature, full_prompt, image_payloads
             )
         # openai / azure_openai / custom 均走 openai SDK
         return await _call_openai(
@@ -267,9 +267,9 @@ def _normalize_image_inputs(
     return normalized
 
 
-async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image_payloads):
+async def _call_anthropic(api_key, base_url, model, max_tokens, temperature, prompt, image_payloads):
     import anthropic
-    client = anthropic.AsyncAnthropic(api_key=api_key)
+    client = anthropic.AsyncAnthropic(api_key=api_key, base_url=base_url or None)
     content: list = []
     for image in image_payloads:
         content.append({
@@ -288,7 +288,20 @@ async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image
         system=SYSTEM_PROMPT,
         messages=[{"role": "user", "content": content}],
     )
-    return _parse_json(msg.content[0].text)
+    return _parse_json(_extract_anthropic_text(msg.content))
+
+
+def _extract_anthropic_text(content_blocks) -> str:
+    for block in content_blocks or []:
+        block_type = getattr(block, "type", None)
+        text = getattr(block, "text", None)
+        if block_type == "text" and text:
+            return text
+    for block in content_blocks or []:
+        text = getattr(block, "text", None)
+        if text:
+            return text
+    return ""
 
 
 async def _call_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_payloads):
