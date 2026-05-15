@@ -23,6 +23,19 @@ def _normalize_openai_root(base_url: str | None, default_root: str = "https://ap
     return root
 
 
+def _normalize_anthropic_root(base_url: str | None, default_root: str = "https://api.anthropic.com") -> str:
+    """兼容填法：支持直接填写根地址、/v1、/v1/models、/v1/messages。"""
+    root = (base_url or default_root).strip().rstrip("/")
+    lower = root.lower()
+    for suffix in ("/v1/models", "/v1/messages"):
+        if lower.endswith(suffix):
+            root = root[: -len(suffix)].rstrip("/")
+            lower = root.lower()
+    if lower.endswith("/v1"):
+        root = root[:-3].rstrip("/")
+    return root
+
+
 async def _probe_embedding(db: AsyncSession) -> dict:
     api_key = await get_config(db, "EMBEDDING_API_KEY")
     if not api_key:
@@ -58,10 +71,12 @@ async def _probe_llm(db: AsyncSession) -> dict:
     base_url = (await get_config(db, "LLM_API_BASE_URL") or "").strip()
     try:
         if provider == "anthropic":
+            root = _normalize_anthropic_root(base_url)
+            url = f"{root}/v1/models"
             async with httpx.AsyncClient(timeout=PROBE_TIMEOUT_SEC) as client:
                 r = await asyncio.wait_for(
                     client.get(
-                        "https://api.anthropic.com/v1/models",
+                        url,
                         headers={
                             "x-api-key": api_key,
                             "anthropic-version": "2023-06-01",
