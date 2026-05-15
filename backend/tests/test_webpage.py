@@ -71,3 +71,42 @@ async def test_fetch_webpage_text_accepts_image_only_poster_page(monkeypatch: py
     assert result.text == ""
     assert result.audit_image is not None
     assert result.audit_image.url.endswith(".webp")
+
+
+@pytest.mark.asyncio
+async def test_fetch_webpage_text_selects_carousel_image_from_parent_context(monkeypatch: pytest.MonkeyPatch):
+    html = """
+    <html>
+      <body>
+        <img src="/logo.png" class="site-logo icon" width="180" height="80" alt="logo">
+        <section class="feature_feature-container__abc">
+          <div class="feature_title__def">游戏特色</div>
+          <div class="swiper feature_banner-swiper__ghi">
+            <div class="swiper-wrapper">
+              <div class="swiper-slide">
+                <div class="feature_swiper-slide__jkl">
+                  <img src="//cdn.example.com/storepic/202001/fa-5.jpg">
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
+      </body>
+    </html>
+    """
+
+    async def fake_fetch_bytes(raw_url: str):
+        return "https://example.com/home", "text/html; charset=utf-8", html.encode()
+
+    async def fake_fetch_image_bytes(image_url: str):
+        assert image_url == "https://cdn.example.com/storepic/202001/fa-5.jpg"
+        return image_url, "image/jpeg", b"fake-jpeg"
+
+    monkeypatch.setattr(webpage, "_fetch_bytes", fake_fetch_bytes)
+    monkeypatch.setattr(webpage, "_fetch_image_bytes", fake_fetch_image_bytes)
+
+    result = await webpage.fetch_webpage_text("https://example.com/home")
+
+    assert result.audit_image is not None
+    assert result.audit_image.url == "https://cdn.example.com/storepic/202001/fa-5.jpg"
+    assert "主视觉" in result.audit_image.reason or "图像化文字" in result.audit_image.reason
