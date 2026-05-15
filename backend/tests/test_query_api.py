@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import base64
+
 import pytest
 from httpx import AsyncClient
 
-from app.services.webpage import WebpageText
+from app.services.webpage import WebpageAuditImage, WebpageText
 
 
 @pytest.mark.asyncio
@@ -201,6 +203,64 @@ async def test_query_url_fetches_webpage_text_for_review(
     assert body["source_url"] == "https://example.com/ad"
     assert body["risk_level_code"] == "HIGH"
     assert body["hit_clauses"] == ["《广告法》第九条第（三）项"]
+
+
+@pytest.mark.asyncio
+async def test_query_url_passes_webpage_audit_image_to_llm(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_image_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    image_content = b"poster-bytes"
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="页面描述",
+            text="页面文字",
+            audit_image=WebpageAuditImage(
+                url="https://example.com/hero.png",
+                media_type="image/png",
+                content=image_content,
+                reason="靠近页面首屏、命中主视觉/宣传/图像化文字语义",
+                width=1200,
+                height=600,
+                score=100,
+            ),
+        )
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert "【网页审核图片】https://example.com/hero.png" in user_content
+        assert "过滤按钮、图标和装饰图" in user_content
+        assert image_base64 == base64.b64encode(image_content).decode()
+        assert image_media_type == "image/png"
+        return {
+            "risk_score": 20,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "ok",
+        }
+
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+    )
+
+    assert r2.status_code == 200, r2.text
+    assert r2.json()["source_image_url"] == "https://example.com/hero.png"
 
 
 @pytest.mark.asyncio

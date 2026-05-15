@@ -124,7 +124,23 @@ async def submit_query(
             webpage_parts.append(f"【网页标题】{webpage_result.title}")
         if webpage_result.description:
             webpage_parts.append(f"【网页描述】{webpage_result.description}")
-        webpage_parts.append(f"【网页可见文字】\n{webpage_result.text}")
+        if webpage_result.text:
+            webpage_parts.append(f"【网页可见文字】\n{webpage_result.text}")
+        if webpage_result.audit_image:
+            webpage_parts.append(
+                "\n".join(
+                    [
+                        f"【网页审核图片】{webpage_result.audit_image.url}",
+                        f"抓取依据：{webpage_result.audit_image.reason}",
+                        "说明：系统仅选择主视觉、宣传海报、Banner 或图像化文字候选，过滤按钮、图标和装饰图。",
+                    ]
+                )
+            )
+            if image_b64 is None:
+                image_b64 = base64.b64encode(webpage_result.audit_image.content).decode()
+                image_media_type = webpage_result.audit_image.media_type
+            else:
+                warnings.append("网页中识别到可审核宣传图片，但本次已上传图片；当前 AI 视觉审核仅处理上传的首张图片。")
         input_text_parts.append("\n".join(webpage_parts))
 
     full_input = "\n\n".join(input_text_parts)
@@ -212,5 +228,10 @@ async def submit_query(
         "risk_level_code": _risk_code_map.get(risk_level, risk_level),
         "hit_clauses": _hit_clauses,
         "source_url": webpage_result.url if webpage_result else None,
+        "source_image_url": (
+            webpage_result.audit_image.url
+            if webpage_result and webpage_result.audit_image
+            else None
+        ),
         "warnings": warnings,
     }
