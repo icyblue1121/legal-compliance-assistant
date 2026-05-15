@@ -63,13 +63,12 @@ async def submit_query(
     if not text and not url and not files:
         raise HTTPException(status_code=400, detail="请提供文字内容、网页网址或上传文件")
 
-    # 处理上传文件（Vision 仅支持单图：仅首张图片进入 LLM，其余图片仍保存并在 warnings 中提示）
+    # 处理上传文件：图片会全部进入多模态审核；文档解析文字加入 prompt
     saved_paths = []
     input_text_parts = [text] if text else []
-    image_b64 = None
-    image_media_type = "image/jpeg"
     image_file_count = 0
     image_reviews: list[dict] = []
+    image_inputs: list[dict[str, str]] = []
 
     for upload in files[:5]:  # 最多5个
         content_type = upload.content_type or ""
@@ -92,24 +91,21 @@ async def submit_query(
 
         if content_type in IMAGE_TYPES:
             image_file_count += 1
-            # 图片：仅首张转 base64 传给 Vision API（与 llm.call_llm 单图能力一致）
-            selected_for_review = image_b64 is None
-            if image_b64 is None:
-                image_b64 = base64.b64encode(content).decode()
-                image_media_type = content_type
+            image_inputs.append(
+                {
+                    "base64": base64.b64encode(content).decode(),
+                    "media_type": content_type,
+                }
+            )
             image_reviews.append(
                 {
                     "source": "upload",
                     "filename": upload.filename or save_path.name,
                     "path": str(save_path),
                     "media_type": content_type,
-                    "selected_for_review": selected_for_review,
-                    "review_status": "selected" if selected_for_review else "skipped",
-                    "note": (
-                        "已作为本次 AI 视觉审核图片"
-                        if selected_for_review
-                        else "未送入视觉审核：当前仅支持单图，已优先审核首张图片"
-                    ),
+                    "selected_for_review": True,
+                    "review_status": "selected",
+                    "note": "已作为本次 AI 视觉审核图片",
                 }
             )
         else:
@@ -124,7 +120,7 @@ async def submit_query(
     warnings: list[str] = []
     if image_file_count > 1:
         warnings.append(
-            f"已上传 {image_file_count} 张图片：当前 AI 视觉审核仅处理首张图片，其余图片已保存，请在后台查看或拆分多次提交。"
+            f"已上传 {image_file_count} 张图片：系统将尝试对全部图片进行 AI 视觉审核。"
         )
 
     webpage_result = None
@@ -153,7 +149,12 @@ async def submit_query(
                     ]
                 )
             )
-            selected_for_review = image_b64 is None
+            image_inputs.append(
+                {
+                    "base64": base64.b64encode(webpage_result.audit_image.content).decode(),
+                    "media_type": webpage_result.audit_image.media_type,
+                }
+            )
             image_reviews.append(
                 {
                     "source": "webpage",
@@ -162,20 +163,11 @@ async def submit_query(
                     "width": webpage_result.audit_image.width,
                     "height": webpage_result.audit_image.height,
                     "reason": webpage_result.audit_image.reason,
-                    "selected_for_review": selected_for_review,
-                    "review_status": "selected" if selected_for_review else "skipped",
-                    "note": (
-                        "已作为本次 AI 视觉审核图片"
-                        if selected_for_review
-                        else "未送入视觉审核：本次已优先审核上传图片"
-                    ),
+                    "selected_for_review": True,
+                    "review_status": "selected",
+                    "note": "已作为本次 AI 视觉审核图片",
                 }
             )
-            if selected_for_review:
-                image_b64 = base64.b64encode(webpage_result.audit_image.content).decode()
-                image_media_type = webpage_result.audit_image.media_type
-            else:
-                warnings.append("网页中识别到可审核宣传图片，但本次已上传图片；当前 AI 视觉审核仅处理上传的首张图片。")
         input_text_parts.append("\n".join(webpage_parts))
 
     full_input = "\n\n".join(input_text_parts)
@@ -197,10 +189,9 @@ async def submit_query(
             db,
             full_input,
             rag_context,
-            image_b64,
-            image_media_type,
             rag_chunks=rag_chunks,
             triggered_keywords=triggered_kws or [],
+            image_inputs=image_inputs,
         )
     except llm.LLMServiceError as e:
         raise HTTPException(status_code=502, detail=str(e))
@@ -214,7 +205,7 @@ async def submit_query(
             "当前配置的 AI 模型不支持图片视觉审核，已自动改为纯文本审核；上传图片已保存，请人工查看图片内容。"
         )
     if image_reviews:
-        vision_processed = bool(image_b64) and not ai_response.get("degraded") and not ai_response.get("vision_fallback")
+        vision_processed = bool(image_inputs) and not ai_response.get("degraded") and not ai_response.get("vision_fallback")
         for item in image_reviews:
             if not item.get("selected_for_review"):
                 continue

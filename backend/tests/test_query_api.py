@@ -24,6 +24,8 @@ async def test_query_multi_image_returns_warnings(
     pid = r.json()["id"]
 
     async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert image_base64 is None
+        assert len(kwargs["image_inputs"]) == 2
         return {
             "risk_score": 10,
             "risk_level": "低",
@@ -60,9 +62,9 @@ async def test_query_multi_image_returns_warnings(
     body = r2.json()
     assert isinstance(body.get("warnings"), list)
     assert len(body["warnings"]) >= 1
-    assert "首张" in body["warnings"][0]
+    assert "全部图片" in body["warnings"][0]
     reviews = body.get("image_reviews")
-    assert [item["review_status"] for item in reviews] == ["processed", "skipped"]
+    assert [item["review_status"] for item in reviews] == ["processed", "processed"]
     assert [item["source"] for item in reviews] == ["upload", "upload"]
 
 
@@ -153,9 +155,9 @@ async def test_query_url_with_image_falls_back_when_model_rejects_vision(
 
     call_has_image = []
 
-    async def fake_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_b64, media_type):
-        call_has_image.append(bool(image_b64))
-        if image_b64:
+    async def fake_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_payloads):
+        call_has_image.append(bool(image_payloads))
+        if image_payloads:
             raise RuntimeError("unknown variant `image_url`, expected `text`")
         assert "【网页URL】https://example.com/ad" in prompt
         return {
@@ -314,8 +316,13 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
     async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
         assert "【网页审核图片】https://example.com/hero.png" in user_content
         assert "过滤按钮、图标和装饰图" in user_content
-        assert image_base64 == base64.b64encode(image_content).decode()
-        assert image_media_type == "image/png"
+        assert image_base64 is None
+        assert kwargs["image_inputs"] == [
+            {
+                "base64": base64.b64encode(image_content).decode(),
+                "media_type": "image/png",
+            }
+        ]
         return {
             "risk_score": 20,
             "risk_level": "低",
@@ -353,6 +360,77 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
     detail = await http.get(f"/api/admin/queries/{body['query_id']}", headers=super_headers)
     assert detail.status_code == 200, detail.text
     assert detail.json()["ai_response"]["image_reviews"][0]["url"] == "https://example.com/hero.png"
+
+
+@pytest.mark.asyncio
+async def test_query_url_and_upload_images_are_all_sent_to_llm(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_upload_images_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    upload_content = b"upload-image"
+    webpage_content = b"webpage-image"
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="",
+            text="页面文字",
+            audit_image=WebpageAuditImage(
+                url="https://example.com/carousel.jpg",
+                media_type="image/jpeg",
+                content=webpage_content,
+                reason="位于游戏特色/图集模块、位于轮播组件",
+                width=1280,
+                height=720,
+                score=90,
+            ),
+        )
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert image_base64 is None
+        assert kwargs["image_inputs"] == [
+            {
+                "base64": base64.b64encode(upload_content).decode(),
+                "media_type": "image/jpeg",
+            },
+            {
+                "base64": base64.b64encode(webpage_content).decode(),
+                "media_type": "image/jpeg",
+            },
+        ]
+        return {
+            "risk_score": 20,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "ok",
+        }
+
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+    monkeypatch.setattr("app.api.query.UPLOAD_DIR", str(tmp_path))
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+        files=[("files", ("upload.jpg", upload_content, "image/jpeg"))],
+    )
+
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert [item["source"] for item in body["image_reviews"]] == ["upload", "webpage"]
+    assert [item["review_status"] for item in body["image_reviews"]] == ["processed", "processed"]
 
 
 @pytest.mark.asyncio
