@@ -66,6 +66,7 @@ async def submit_query(
     # 处理上传文件：图片会全部进入多模态审核；文档解析文字加入 prompt
     saved_paths = []
     input_text_parts = [text] if text else []
+    uploaded_image_descriptions: list[str] = []
     image_file_count = 0
     image_reviews: list[dict] = []
     image_inputs: list[dict[str, str]] = []
@@ -91,6 +92,9 @@ async def submit_query(
 
         if content_type in IMAGE_TYPES:
             image_file_count += 1
+            uploaded_image_descriptions.append(
+                f"- {upload.filename or save_path.name}（{content_type}）"
+            )
             image_inputs.append(
                 {
                     "base64": base64.b64encode(content).decode(),
@@ -116,6 +120,19 @@ async def submit_query(
                 input_text_parts.append(f"【文件：{upload.filename}】\n{parsed[:3000]}")
             except Exception as e:
                 input_text_parts.append(f"【文件：{upload.filename} 解析失败: {e}】")
+
+    if uploaded_image_descriptions:
+        input_text_parts.append(
+            "\n".join(
+                [
+                    "【上传图片附件】",
+                    *uploaded_image_descriptions,
+                    "",
+                    "请先识别图片中的可见文字、活动规则、价格、功效、排序等宣传信息，"
+                    "再结合图片整体视觉进行合规审核；若图片中几乎没有文字，也请审核画面中的宣传元素与风险暗示。",
+                ]
+            )
+        )
 
     warnings: list[str] = []
     if image_file_count > 1:

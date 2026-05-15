@@ -9,6 +9,70 @@ from app.services.webpage import WebpageAuditImage, WebpageText
 
 
 @pytest.mark.asyncio
+async def test_query_image_only_adds_ocr_instruction_to_prompt(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "image_only_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    image_content = b"poster-image"
+
+    async def fake_llm(
+        db,
+        user_content,
+        rag_context="",
+        image_base64=None,
+        image_media_type="image/jpeg",
+        **kwargs,
+    ):
+        assert image_base64 is None
+        assert "【上传图片附件】" in user_content
+        assert "poster.jpg（image/jpeg）" in user_content
+        assert "请先识别图片中的可见文字" in user_content
+        assert kwargs["image_inputs"] == [
+            {
+                "base64": base64.b64encode(image_content).decode(),
+                "media_type": "image/jpeg",
+            }
+        ]
+        return {
+            "risk_score": 10,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "image only ok",
+        }
+
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+    monkeypatch.setattr("app.api.query.UPLOAD_DIR", str(tmp_path))
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid},
+        files=[("files", ("poster.jpg", image_content, "image/jpeg"))],
+    )
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["summary"] == "image only ok"
+    assert body["image_reviews"][0]["review_status"] == "processed"
+
+    detail = await http.get(
+        f"/api/admin/queries/{body['query_id']}",
+        headers=super_headers,
+    )
+    assert detail.status_code == 200, detail.text
+    assert "【上传图片附件】" in detail.json()["input_text"]
+
+
+@pytest.mark.asyncio
 async def test_query_multi_image_returns_warnings(
     http: AsyncClient,
     super_headers: dict[str, str],

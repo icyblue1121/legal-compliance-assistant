@@ -320,7 +320,7 @@ export default function QueryPage() {
     const imageFileCount = countSelectedImageFiles(fileList)
     if (imageFileCount > 1) {
       message.info(
-        `已选择 ${imageFileCount} 张图片：系统将仅对首张图片进行 AI 视觉审核，其余图片已上传并可在后台记录中查看。`,
+        `已选择 ${imageFileCount} 张图片：系统将尝试对全部图片进行 AI 视觉审核。`,
         6,
       )
     }
