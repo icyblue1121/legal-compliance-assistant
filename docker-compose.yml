@@ -23,6 +23,9 @@ services:
       - chromadb:/app/chromadb
     env_file:
       - .env
+    environment:
+      ALLOW_PRIVATE_WEBPAGE_FETCH: "true"
+      WEBPAGE_LOCALHOST_HOST: frontend
     restart: unless-stopped
 
   db:

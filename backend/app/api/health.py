@@ -9,7 +9,7 @@ import httpx
 
 router = APIRouter(tags=["health"])
 
-PROBE_TIMEOUT_SEC = 4.0
+PROBE_TIMEOUT_SEC = float(os.environ.get("HEALTH_PROBE_TIMEOUT_SEC", "12"))
 
 
 def _normalize_openai_root(base_url: str | None, default_root: str = "https://api.openai.com/v1") -> str:

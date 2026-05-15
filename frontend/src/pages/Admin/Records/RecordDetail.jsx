@@ -33,6 +33,21 @@ function DividerPlain() {
   return <div style={{ height: 1, background: '#f0f0f0', margin: '16px 0' }} />
 }
 
+function imageReviewStatus(item) {
+  const status = item?.review_status
+  if (status === 'processed') return { text: '已送入视觉审核', color: 'green' }
+  if (status === 'not_processed') return { text: '未视觉读取', color: 'orange' }
+  if (status === 'selected') return { text: '已选中', color: 'blue' }
+  if (status === 'skipped') return { text: '未审核', color: 'default' }
+  return { text: item?.selected_for_review ? '已选中' : '未审核', color: 'default' }
+}
+
+function imageReviewSource(item) {
+  if (item?.source === 'webpage') return '网页图片'
+  if (item?.source === 'upload') return '上传图片'
+  return item?.source || '图片'
+}
+
 export default function RecordDetail() {
   const { id } = useParams()
   const [row, setRow] = useState(null)
@@ -126,6 +141,9 @@ export default function RecordDetail() {
   const ragSources = Array.isArray(ai.rag_sources) ? ai.rag_sources : []
   const high = isHighRisk(row.risk_level)
   const keywords = Array.isArray(row.triggered_keywords) ? row.triggered_keywords : []
+  const imageReviewRows = Array.isArray(ai.image_reviews)
+    ? ai.image_reviews.map((item, i) => ({ ...item, key: String(i) }))
+    : []
 
   return (
     <div>
@@ -180,6 +198,70 @@ export default function RecordDetail() {
                   <Button type="primary" size="small" icon={<DownloadOutlined />} onClick={() => downloadFile(r.path)}>
                     下载
                   </Button>
+                ),
+              },
+            ]}
+          />
+        )}
+      </Card>
+
+      <Card title="图片审核" style={{ marginBottom: 16 }}>
+        {imageReviewRows.length === 0 ? (
+          <Text type="secondary">无图片审核记录</Text>
+        ) : (
+          <Table
+            size="small"
+            pagination={false}
+            rowKey="key"
+            dataSource={imageReviewRows}
+            columns={[
+              {
+                title: '状态',
+                key: 'status',
+                width: 140,
+                render: (_, item) => {
+                  const status = imageReviewStatus(item)
+                  return <Tag color={status.color}>{status.text}</Tag>
+                },
+              },
+              {
+                title: '来源',
+                key: 'source',
+                width: 100,
+                render: (_, item) => imageReviewSource(item),
+              },
+              {
+                title: '图片',
+                key: 'image',
+                render: (_, item) => {
+                  const label = item.filename || item.url || basename(item.path)
+                  if (item.url) {
+                    return (
+                      <Typography.Link href={item.url} target="_blank" rel="noreferrer">
+                        {label}
+                      </Typography.Link>
+                    )
+                  }
+                  return <Text ellipsis={{ tooltip: label }}>{label || '—'}</Text>
+                },
+              },
+              {
+                title: '格式/尺寸',
+                key: 'meta',
+                width: 150,
+                render: (_, item) => {
+                  const size = item.width && item.height ? `${item.width}x${item.height}` : ''
+                  return [item.media_type, size].filter(Boolean).join(' / ') || '—'
+                },
+              },
+              {
+                title: '说明',
+                key: 'note',
+                render: (_, item) => (
+                  <div>
+                    {item.reason ? <div>{item.reason}</div> : null}
+                    {item.note ? <Text type="secondary">{item.note}</Text> : null}
+                  </div>
                 ),
               },
             ]}

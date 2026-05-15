@@ -23,8 +23,13 @@ CONFIG_SCHEMA: dict[str, dict] = {
     "EMBEDDING_API_BASE_URL": {"secret": False, "default": ""},
     "EMBEDDING_MODEL":     {"secret": False, "default": "text-embedding-3-small"},
     "RAG_TOP_K":           {"secret": False, "default": "5"},
+    "RAG_CHUNK_MODE":      {"secret": False, "default": "semantic"},  # semantic | char
     "RAG_CHUNK_SIZE":      {"secret": False, "default": "800"},
     "RAG_CHUNK_OVERLAP":   {"secret": False, "default": "100"},
+    "RAG_SEMANTIC_THRESHOLD": {"secret": False, "default": "0.78"},
+    "RAG_SEMANTIC_MIN_CHARS": {"secret": False, "default": "300"},
+    "RAG_SEMANTIC_MAX_CHARS": {"secret": False, "default": "1200"},
+    "RAG_SEMANTIC_OVERLAP_SENTENCES": {"secret": False, "default": "1"},
     "SMTP_HOST":           {"secret": False, "default": ""},
     "SMTP_PORT":           {"secret": False, "default": "465"},
     "SMTP_USERNAME":       {"secret": False, "default": ""},

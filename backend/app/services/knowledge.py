@@ -1,5 +1,6 @@
 """知识库服务：文件分块、向量化、ChromaDB 存取"""
 import os
+import re
 import uuid
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
@@ -29,7 +30,6 @@ async def index_file_task(file_id: str) -> None:
 
 async def index_file(db: AsyncSession, file_id: str):
     """解析文件、分块、向量化，写入 ChromaDB"""
-    from langchain_text_splitters import RecursiveCharacterTextSplitter
 
     result = await db.execute(select(KnowledgeFile).where(KnowledgeFile.id == uuid.UUID(file_id)))
     kf = result.scalar_one_or_none()
@@ -41,15 +41,13 @@ async def index_file(db: AsyncSession, file_id: str):
     await db.commit()
 
     try:
-        chunk_size = int(await get_config(db, "RAG_CHUNK_SIZE") or 800)
-        chunk_overlap = int(await get_config(db, "RAG_CHUNK_OVERLAP") or 100)
+        chunk_mode = (await get_config(db, "RAG_CHUNK_MODE") or "semantic").strip().lower()
 
         text = parse_file(kf.storage_path)
-        splitter = RecursiveCharacterTextSplitter(
-            chunk_size=chunk_size,
-            chunk_overlap=chunk_overlap,
-        )
-        chunks = splitter.split_text(text)
+        if chunk_mode == "semantic":
+            chunks = await _semantic_split_text(db, text)
+        else:
+            chunks = await _char_split_text(db, text)
         if not chunks:
             raise ValueError("文件内容为空")
 
@@ -86,6 +84,89 @@ async def index_file(db: AsyncSession, file_id: str):
         kf.error_message = str(e)
         await db.commit()
         raise
+
+
+async def _char_split_text(db: AsyncSession, text: str) -> list[str]:
+    from langchain_text_splitters import RecursiveCharacterTextSplitter
+
+    chunk_size = int(await get_config(db, "RAG_CHUNK_SIZE") or 800)
+    chunk_overlap = int(await get_config(db, "RAG_CHUNK_OVERLAP") or 100)
+    splitter = RecursiveCharacterTextSplitter(
+        chunk_size=chunk_size,
+        chunk_overlap=chunk_overlap,
+    )
+    return splitter.split_text(text)
+
+
+def _split_sentences(text: str) -> list[str]:
+    clean = (text or "").replace("\r\n", "\n").strip()
+    if not clean:
+        return []
+    # 按中文标点和换行切句，保留句内语义连续性。
+    pieces = re.split(r"(?<=[。！？；!?;])\s*|\n+", clean)
+    return [p.strip() for p in pieces if p and p.strip()]
+
+
+def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
+    n = min(len(v1), len(v2))
+    if n == 0:
+        return 0.0
+    dot = 0.0
+    norm1 = 0.0
+    norm2 = 0.0
+    for i in range(n):
+        a = float(v1[i])
+        b = float(v2[i])
+        dot += a * b
+        norm1 += a * a
+        norm2 += b * b
+    if norm1 <= 0 or norm2 <= 0:
+        return 0.0
+    return dot / ((norm1 ** 0.5) * (norm2 ** 0.5))
+
+
+async def _semantic_split_text(db: AsyncSession, text: str) -> list[str]:
+    threshold = float(await get_config(db, "RAG_SEMANTIC_THRESHOLD") or 0.78)
+    min_chars = int(await get_config(db, "RAG_SEMANTIC_MIN_CHARS") or 300)
+    max_chars = int(await get_config(db, "RAG_SEMANTIC_MAX_CHARS") or 1200)
+    overlap_sentences = int(await get_config(db, "RAG_SEMANTIC_OVERLAP_SENTENCES") or 1)
+
+    sentences = _split_sentences(text)
+    if not sentences:
+        return []
+    if len(sentences) == 1:
+        return [sentences[0]]
+
+    all_embeddings: list[list[float]] = []
+    for i in range(0, len(sentences), 100):
+        batch = sentences[i:i + 100]
+        batch_embeddings = await get_embeddings(db, batch)
+        all_embeddings.extend(batch_embeddings)
+
+    chunks: list[str] = []
+    current: list[str] = [sentences[0]]
+    current_len = len(sentences[0])
+
+    for i in range(1, len(sentences)):
+        sentence = sentences[i]
+        similarity = _cosine_similarity(all_embeddings[i - 1], all_embeddings[i])
+        next_len = current_len + len(sentence)
+
+        should_split_by_semantic = similarity < threshold and current_len >= min_chars
+        should_split_by_size = next_len > max_chars and current_len >= min_chars
+
+        if should_split_by_semantic or should_split_by_size:
+            chunks.append("".join(current))
+            overlap = current[-overlap_sentences:] if overlap_sentences > 0 else []
+            current = overlap + [sentence]
+            current_len = sum(len(s) for s in current)
+        else:
+            current.append(sentence)
+            current_len = next_len
+
+    if current:
+        chunks.append("".join(current))
+    return chunks
 
 
 async def delete_file_vectors(project_id: str, file_id: str):
