@@ -92,7 +92,7 @@ PRD 与实现对照见 [docs/PRD-CHECKLIST.md](docs/PRD-CHECKLIST.md)。
 | 实时性 | 高风险角标依赖页面加载/刷新，非推送实时更新。 |
 | 备份 | Compose 将 `./backup` 挂载到数据库容器，**不自动执行**每日 `pg_dump`；需自行 cron 或运维流程。 |
 | 日志 | 结构化 JSON 日志与 30 天保留策略见 PRD，当前实现以常规应用日志为主，生产请叠加采集与轮转策略。 |
-| 多图上传 | 当前 LLM 接口为单图 Vision：仅首张图片参与 AI 审核，其余图片仍会保存；接口返回 `warnings` 字段，前台亦会提示，避免静默丢弃。 |
+| 多图上传 | 上传图片与网页抓取到的审核图片会一起进入多模态审核；若模型不支持 Vision，会降级为纯文本审核并在记录中标明图片未被视觉读取。 |
 
 ---
 
@@ -161,4 +161,3 @@ npm run test
 各 job 均设 `timeout-minutes`，并发组 `cancel-in-progress` 避免重复 PR 排队浪费。
 
 **本地近似 CI 顺序**：`make ci-local`（单线程串联；CI 上 backend 与 frontend 为并行 job）。
-

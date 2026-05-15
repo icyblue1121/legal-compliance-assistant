@@ -4,7 +4,7 @@
 未配置 LLM_API_KEY 时走启发式降级，返回与 LLM 相同 JSON 结构，避免接口 500。
 """
 import json
-from typing import Optional
+from typing import Optional, TypedDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.config_service import get_config
@@ -68,6 +68,11 @@ _VISION_UNSUPPORTED_MARKERS = (
 
 class LLMServiceError(RuntimeError):
     """Raised when the configured LLM service cannot complete a text audit."""
+
+
+class ImageInput(TypedDict):
+    base64: str
+    media_type: str
 
 
 def _looks_like_vision_unsupported(exc: Exception) -> bool:
@@ -193,9 +198,11 @@ async def call_llm(
     image_media_type: str = "image/jpeg",
     rag_chunks: Optional[list[str]] = None,
     triggered_keywords: Optional[list[str]] = None,
+    image_inputs: Optional[list[ImageInput]] = None,
 ) -> dict:
     triggered_keywords = list(triggered_keywords or [])
     rag_chunks = list(rag_chunks or [])
+    normalized_images = _normalize_image_inputs(image_inputs, image_base64, image_media_type)
 
     api_key = (await get_config(db, "LLM_API_KEY") or "").strip()
     if not api_key:
@@ -203,7 +210,7 @@ async def call_llm(
             user_content,
             rag_chunks=rag_chunks,
             triggered_keywords=triggered_keywords,
-            has_image=bool(image_base64),
+            has_image=bool(normalized_images),
         )
 
     provider = (await get_config(db, "LLM_PROVIDER") or "openai").lower()
@@ -216,22 +223,22 @@ async def call_llm(
     if rag_context:
         full_prompt = f"【相关规则和案例参考】\n{rag_context}\n\n【待审核内容】\n{user_content}"
 
-    async def _call_provider(image_payload: str | None) -> dict:
+    async def _call_provider(image_payloads: list[ImageInput]) -> dict:
         if provider == "anthropic":
             return await _call_anthropic(
-                api_key, model, max_tokens, temperature, full_prompt, image_payload, image_media_type
+                api_key, model, max_tokens, temperature, full_prompt, image_payloads
             )
         # openai / azure_openai / custom 均走 openai SDK
         return await _call_openai(
-            api_key, base_url, model, max_tokens, temperature, full_prompt, image_payload, image_media_type
+            api_key, base_url, model, max_tokens, temperature, full_prompt, image_payloads
         )
 
     try:
-        return await _call_provider(image_base64)
+        return await _call_provider(normalized_images)
     except Exception as exc:
-        if image_base64 and _looks_like_vision_unsupported(exc):
+        if normalized_images and _looks_like_vision_unsupported(exc):
             try:
-                result = await _call_provider(None)
+                result = await _call_provider([])
             except Exception as retry_exc:
                 raise LLMServiceError("AI 审核服务调用失败，请检查模型配置或稍后重试") from retry_exc
             result["vision_fallback"] = True
@@ -239,14 +246,39 @@ async def call_llm(
         raise LLMServiceError("AI 审核服务调用失败，请检查模型配置或稍后重试") from exc
 
 
-async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image_b64, media_type):
+def _normalize_image_inputs(
+    image_inputs: Optional[list[ImageInput]],
+    image_base64: Optional[str],
+    image_media_type: str,
+) -> list[ImageInput]:
+    normalized: list[ImageInput] = []
+    for item in image_inputs or []:
+        data = (item.get("base64") or "").strip()
+        if not data:
+            continue
+        normalized.append(
+            {
+                "base64": data,
+                "media_type": item.get("media_type") or "image/jpeg",
+            }
+        )
+    if not normalized and image_base64:
+        normalized.append({"base64": image_base64, "media_type": image_media_type})
+    return normalized
+
+
+async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image_payloads):
     import anthropic
     client = anthropic.AsyncAnthropic(api_key=api_key)
     content: list = []
-    if image_b64:
+    for image in image_payloads:
         content.append({
             "type": "image",
-            "source": {"type": "base64", "media_type": media_type, "data": image_b64},
+            "source": {
+                "type": "base64",
+                "media_type": image["media_type"],
+                "data": image["base64"],
+            },
         })
     content.append({"type": "text", "text": prompt})
     msg = await client.messages.create(
@@ -259,14 +291,14 @@ async def _call_anthropic(api_key, model, max_tokens, temperature, prompt, image
     return _parse_json(msg.content[0].text)
 
 
-async def _call_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_b64, media_type):
+async def _call_openai(api_key, base_url, model, max_tokens, temperature, prompt, image_payloads):
     from openai import AsyncOpenAI
     client = AsyncOpenAI(api_key=api_key, base_url=base_url or None)
     messages_content: list = []
-    if image_b64:
+    for image in image_payloads:
         messages_content.append({
             "type": "image_url",
-            "image_url": {"url": f"data:{media_type};base64,{image_b64}"},
+            "image_url": {"url": f"data:{image['media_type']};base64,{image['base64']}"},
         })
     messages_content.append({"type": "text", "text": prompt})
     resp = await client.chat.completions.create(
