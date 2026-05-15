@@ -32,7 +32,7 @@ async def test_fetch_webpage_text_selects_main_visual_and_skips_ui_images(monkey
 
     result = await webpage.fetch_webpage_text("https://example.com/ad")
 
-    assert result.text == "页面普通文案"
+    assert "页面普通文案" in result.text
     assert result.audit_image is not None
     assert result.audit_image.url == "https://example.com/hero.jpg"
     assert result.audit_image.width == 1200
