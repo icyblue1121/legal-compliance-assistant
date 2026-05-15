@@ -30,14 +30,18 @@ POSITIVE_IMAGE_TERMS = {
     "carousel",
     "copy",
     "cover",
+    "feature",
+    "features",
+    "gallery",
     "headline",
     "hero",
     "kv",
-    "main",
     "marketing",
     "poster",
     "promo",
+    "showcase",
     "slide",
+    "slideshow",
     "slogan",
     "swiper",
     "text",
@@ -45,6 +49,7 @@ POSITIVE_IMAGE_TERMS = {
     "visual",
     "主视觉",
     "广告",
+    "特色",
     "横幅",
     "海报",
     "活动",
@@ -66,6 +71,7 @@ NEGATIVE_IMAGE_TERMS = {
     "decor",
     "decoration",
     "divider",
+    "download",
     "dot",
     "footer",
     "header",
@@ -78,6 +84,8 @@ NEGATIVE_IMAGE_TERMS = {
     "ornament",
     "placeholder",
     "play",
+    "qr",
+    "qrcode",
     "search",
     "shadow",
     "shape",
@@ -89,9 +97,27 @@ NEGATIVE_IMAGE_TERMS = {
     "导航",
     "装饰",
 }
+FEATURE_SECTION_TERMS = {"feature", "features", "gallery", "showcase", "特色", "游戏特色"}
+CAROUSEL_IMAGE_TERMS = {"carousel", "slide", "slideshow", "swiper", "轮播"}
 IMAGE_URL_ATTRS = ("src", "data-src", "data-original", "data-lazy-src", "data-url")
 SRCSET_ATTRS = ("srcset", "data-srcset")
 BACKGROUND_URL_RE = re.compile(r"url\((['\"]?)(.*?)\1\)", re.IGNORECASE)
+VOID_TAGS = {
+    "area",
+    "base",
+    "br",
+    "col",
+    "embed",
+    "hr",
+    "img",
+    "input",
+    "link",
+    "meta",
+    "param",
+    "source",
+    "track",
+    "wbr",
+}
 
 
 class WebpageFetchError(ValueError):
@@ -132,6 +158,18 @@ class _ImageCandidate:
     reason: str = ""
 
 
+def _node_context(attr_map: dict[str, str]) -> str:
+    values = [
+        attr_map.get("id", ""),
+        attr_map.get("class", ""),
+        attr_map.get("title", ""),
+        attr_map.get("aria-label", ""),
+        attr_map.get("role", ""),
+        "aria-hidden" if attr_map.get("aria-hidden", "").lower() == "true" else "",
+    ]
+    return " ".join(value for value in values if value).lower()
+
+
 class _VisibleTextParser(HTMLParser):
     _SKIP_TAGS = {"script", "style", "noscript", "template", "svg", "canvas"}
 
@@ -144,6 +182,7 @@ class _VisibleTextParser(HTMLParser):
         self.text_parts: list[str] = []
         self.image_candidates: list[_ImageCandidate] = []
         self._node_index = 0
+        self._context_stack: list[tuple[str, str]] = []
 
     def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
         tag = tag.lower()
@@ -152,6 +191,8 @@ class _VisibleTextParser(HTMLParser):
         if tag in self._SKIP_TAGS:
             self._skip_depth += 1
             return
+        if tag not in VOID_TAGS:
+            self._context_stack.append((tag, _node_context(attr_map)))
         if tag == "title":
             self._in_title = True
         if tag == "meta":
@@ -175,6 +216,7 @@ class _VisibleTextParser(HTMLParser):
         if not url or url.startswith(("data:", "blob:", "cid:")):
             return
         context_values = [
+            self._ancestor_context(),
             attr_map.get("id", ""),
             attr_map.get("class", ""),
             attr_map.get("alt", ""),
@@ -195,6 +237,9 @@ class _VisibleTextParser(HTMLParser):
         )
         self.image_candidates.append(candidate)
 
+    def _ancestor_context(self) -> str:
+        return " ".join(value for _, value in self._context_stack[-8:] if value)
+
     def handle_endtag(self, tag: str) -> None:
         tag = tag.lower()
         if tag in self._SKIP_TAGS and self._skip_depth:
@@ -202,6 +247,13 @@ class _VisibleTextParser(HTMLParser):
             return
         if tag == "title":
             self._in_title = False
+        self._pop_context(tag)
+
+    def _pop_context(self, tag: str) -> None:
+        for index in range(len(self._context_stack) - 1, -1, -1):
+            if self._context_stack[index][0] == tag:
+                del self._context_stack[index:]
+                return
 
     def handle_data(self, data: str) -> None:
         value = " ".join(data.split())
@@ -419,6 +471,12 @@ def _score_image_candidate(candidate: _ImageCandidate, page_url: str) -> _ImageC
     if positive:
         score += 45
         reasons.append("命中主视觉/宣传/图像化文字语义")
+    if _has_any_term(context, FEATURE_SECTION_TERMS):
+        score += 25
+        reasons.append("位于游戏特色/图集模块")
+    if _has_any_term(context, CAROUSEL_IMAGE_TERMS):
+        score += 15
+        reasons.append("位于轮播组件")
     if negative:
         score -= 45
         reasons.append("疑似按钮、图标或装饰图")
