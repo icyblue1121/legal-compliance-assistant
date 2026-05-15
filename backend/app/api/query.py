@@ -12,7 +12,7 @@ from sqlalchemy import select
 from app.db import get_db
 from app.models.project import Project
 from app.models.query import Query
-from app.services import llm, knowledge, risk, alert
+from app.services import llm, knowledge, risk, alert, webpage
 
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "/app/uploads")
 ALLOWED_TYPES = {
@@ -44,6 +44,7 @@ async def submit_query(
     background_tasks: BackgroundTasks,
     project_id: str = Form(...),
     text: Optional[str] = Form(None),
+    url: Optional[str] = Form(None),
     files: list[UploadFile] = File(default=[]),
     db: AsyncSession = Depends(get_db),
 ):
@@ -55,8 +56,12 @@ async def submit_query(
     if not project:
         raise HTTPException(status_code=404, detail="项目不存在")
 
-    if not text and not files:
-        raise HTTPException(status_code=400, detail="请提供文字内容或上传文件")
+    text = (text or "").strip()
+    url = (url or "").strip()
+    if text and url:
+        raise HTTPException(status_code=400, detail="待审核文本与网页网址请二选一填写")
+    if not text and not url and not files:
+        raise HTTPException(status_code=400, detail="请提供文字内容、网页网址或上传文件")
 
     # 处理上传文件（Vision 仅支持单图：仅首张图片进入 LLM，其余图片仍保存并在 warnings 中提示）
     saved_paths = []
@@ -104,6 +109,23 @@ async def submit_query(
         warnings.append(
             f"已上传 {image_file_count} 张图片：当前 AI 视觉审核仅处理首张图片，其余图片已保存，请在后台查看或拆分多次提交。"
         )
+
+    webpage_result = None
+    if url:
+        try:
+            webpage_result = await webpage.fetch_webpage_text(url)
+        except webpage.WebpageFetchError as e:
+            raise HTTPException(status_code=400, detail=str(e))
+        except Exception:
+            raise HTTPException(status_code=400, detail="网页内容抓取失败，请稍后重试或粘贴页面文字提交")
+
+        webpage_parts = [f"【网页URL】{webpage_result.url}"]
+        if webpage_result.title:
+            webpage_parts.append(f"【网页标题】{webpage_result.title}")
+        if webpage_result.description:
+            webpage_parts.append(f"【网页描述】{webpage_result.description}")
+        webpage_parts.append(f"【网页可见文字】\n{webpage_result.text}")
+        input_text_parts.append("\n".join(webpage_parts))
 
     full_input = "\n\n".join(input_text_parts)
 
@@ -189,5 +211,6 @@ async def submit_query(
         "triggered_keywords": triggered_kws or [],
         "risk_level_code": _risk_code_map.get(risk_level, risk_level),
         "hit_clauses": _hit_clauses,
+        "source_url": webpage_result.url if webpage_result else None,
         "warnings": warnings,
     }

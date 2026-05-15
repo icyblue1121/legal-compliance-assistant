@@ -3,6 +3,8 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
+from app.services.webpage import WebpageText
+
 
 @pytest.mark.asyncio
 async def test_query_multi_image_returns_warnings(
@@ -143,3 +145,84 @@ async def test_query_without_llm_config_succeeds_with_degraded_warning(
     assert len(body["violations"]) >= 1
     assert body.get("summary")
     assert body.get("degraded") is True
+
+
+@pytest.mark.asyncio
+async def test_query_url_fetches_webpage_text_for_review(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        assert raw_url == "https://example.com/ad"
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="页面描述",
+            text="这是网页中的全国第一宣传文案。",
+        )
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert "【网页URL】https://example.com/ad" in user_content
+        assert "【网页标题】活动页" in user_content
+        assert "这是网页中的全国第一宣传文案。" in user_content
+        return {
+            "risk_score": 80,
+            "risk_level": "高",
+            "violations": [
+                {
+                    "description": "排序宣传风险",
+                    "law_ref": "《广告法》第九条第（三）项",
+                    "severity": "高",
+                }
+            ],
+            "suggestions": ["删除或补充依据"],
+            "rag_sources": [],
+            "summary": "网页文案存在风险",
+        }
+
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+    )
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["source_url"] == "https://example.com/ad"
+    assert body["risk_level_code"] == "HIGH"
+    assert body["hit_clauses"] == ["《广告法》第九条第（三）项"]
+
+
+@pytest.mark.asyncio
+async def test_query_rejects_text_and_url_together(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_text_exclusive", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+
+    r2 = await http.post(
+        "/api/query",
+        data={
+            "project_id": pid,
+            "text": "手工文案",
+            "url": "https://example.com/ad",
+        },
+    )
+    assert r2.status_code == 400
+    assert "二选一" in r2.json()["detail"]
