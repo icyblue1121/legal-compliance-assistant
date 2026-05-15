@@ -93,6 +93,22 @@ async def reindex_file(
     return {"ok": True}
 
 
+@router.post("/knowledge/{project_id}/reindex-all")
+async def reindex_all_files(
+    project_id: str,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(require_super_admin),
+):
+    result = await db.execute(
+        select(KnowledgeFile.id).where(KnowledgeFile.project_id == uuid.UUID(project_id))
+    )
+    file_ids = [str(row[0]) for row in result.all()]
+    for fid in file_ids:
+        background_tasks.add_task(index_file_task, fid)
+    return {"ok": True, "queued": len(file_ids)}
+
+
 @router.delete("/knowledge/{project_id}/{file_id}")
 async def delete_file(
     project_id: str,
