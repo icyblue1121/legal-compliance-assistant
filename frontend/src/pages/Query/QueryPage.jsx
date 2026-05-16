@@ -16,22 +16,20 @@ import {
   message,
 } from 'antd'
 import {
-  AuditOutlined,
   AppstoreOutlined,
+  AuditOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
   DeleteOutlined,
   ExclamationCircleOutlined,
   FileSearchOutlined,
   FileTextOutlined,
-  FolderOpenOutlined,
   HistoryOutlined,
+  InboxOutlined,
   LinkOutlined,
-  MessageOutlined,
   PlusOutlined,
   SafetyCertificateOutlined,
   SendOutlined,
-  UploadOutlined,
   WarningOutlined,
 } from '@ant-design/icons'
 import { api } from '../../utils/api'
@@ -39,7 +37,10 @@ import { countSelectedImageFiles } from '../../utils/queryUpload'
 import './QueryPage.css'
 
 const { Paragraph, Text, Title } = Typography
+const { Dragger } = Upload
 const HISTORY_STORAGE_KEY = 'legal-compliance-query-conversations-v1'
+const MAX_FILE_SIZE_MB = 10
+const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 
 function formatRequestError(err) {
   const d = err?.response?.data?.detail
@@ -168,20 +169,24 @@ function getAuditStats(conversations) {
   )
 }
 
+function normalizeViolationText(item) {
+  if (typeof item === 'string') return item
+  return item?.description || item?.reason || '未提供具体说明'
+}
+
 function ResultSections({ result }) {
   if (!result) {
     return (
       <div className="result-empty">
         <SafetyCertificateOutlined />
-        <Title level={4}>等待审核内容</Title>
+        <Title level={4}>等待审核材料</Title>
         <Paragraph type="secondary">
-          提交文本、网页或附件后，这里会展示风险等级、命中依据和修改建议。
+          提交文本、网页或附件后，这里会返回风险、结论、原因、引用依据与修改建议。
         </Paragraph>
       </div>
     )
   }
 
-  const high = isHighRisk(result)
   const hitClauses =
     (Array.isArray(result?.hit_clauses) && result.hit_clauses.length > 0
       ? result.hit_clauses
@@ -195,9 +200,6 @@ function ResultSections({ result }) {
           ),
         ]
       : [])
-
-  const showKeywordSection =
-    Array.isArray(result?.triggered_keywords) && result.triggered_keywords.length > 0
   const violations = Array.isArray(result.violations) ? result.violations : []
   const suggestions = Array.isArray(result.suggestions) ? result.suggestions : []
   const sources = Array.isArray(result.rag_sources) ? result.rag_sources : []
@@ -205,44 +207,20 @@ function ResultSections({ result }) {
 
   return (
     <div className="result-stack">
-      <section className={`result-hero risk-${riskTone}`}>
+      <section className={`risk-overview risk-${riskTone}`}>
         <div>
-          <div className="eyebrow">审核结论</div>
-          <div className="risk-title">{getRiskLabel(result)}</div>
-          <Text type="secondary">
-            {result.summary || '审核已完成，建议结合右侧条款和修改建议进行人工复核。'}
-          </Text>
+          <div className="risk-badge-row">
+            <Tag color={getRiskColor(result)}>{getRiskLabel(result)}</Tag>
+            {result.requires_review && <Tag color="purple">需人工复核</Tag>}
+          </div>
+          <Title level={3}>风险评分 {result.risk_score ?? '-'}</Title>
+          <Paragraph>{result.summary || '审核已完成，建议结合具体原因和引用依据进行发布前复核。'}</Paragraph>
         </div>
-        <div className="risk-score">
+        <div className="risk-score-card">
           <span>{result.risk_score ?? '-'}</span>
-          <small>风险评分</small>
+          <small>Score</small>
         </div>
       </section>
-
-      <div className="result-metrics">
-        <div className="metric-card">
-          <span>{hitClauses.length}</span>
-          <small>依据条款</small>
-        </div>
-        <div className="metric-card">
-          <span>{violations.length}</span>
-          <small>违规点</small>
-        </div>
-        <div className="metric-card">
-          <span>{suggestions.length}</span>
-          <small>整改建议</small>
-        </div>
-      </div>
-
-      {high && (
-        <Alert
-          type="error"
-          showIcon
-          icon={<WarningOutlined />}
-          message="高风险"
-          description="该内容风险等级为高，发布前请务必人工复核并按建议修改。"
-        />
-      )}
 
       {Array.isArray(result?.warnings) && result.warnings.length > 0 && (
         <Alert
@@ -262,103 +240,90 @@ function ResultSections({ result }) {
       <section className="result-section">
         <div className="section-heading">
           <span>
-            <AuditOutlined /> 审核记录
+            <WarningOutlined /> 风险
           </span>
-          {result.risk_level != null && <Tag color={getRiskColor(result)}>{result.risk_level}</Tag>}
         </div>
-        <div className="result-tags">
-          {result.query_id && <Text code>{result.query_id}</Text>}
-          {result.risk_level_code && <Tag color={getRiskColor(result)}>{String(result.risk_level_code)}</Tag>}
+        <Space wrap>
+          <Tag color={getRiskColor(result)}>风险等级：{getRiskLabel(result)}</Tag>
           {result.keyword_triggered && <Tag color="orange">关键词命中</Tag>}
-          {result.requires_review && <Tag color="purple">需人工复核</Tag>}
-        </div>
+          {result.risk_level_code && <Tag>{String(result.risk_level_code)}</Tag>}
+        </Space>
       </section>
 
-      {hitClauses.length > 0 && (
-        <section className="result-section">
-          <div className="section-heading">
-            <span>
-              <FileSearchOutlined /> 依据条款
-            </span>
-          </div>
+      <section className="result-section">
+        <div className="section-heading">
+          <span>
+            <AuditOutlined /> 结论
+          </span>
+        </div>
+        <Paragraph>{result.summary || '未返回摘要结论。'}</Paragraph>
+      </section>
+
+      <section className="result-section">
+        <div className="section-heading">
+          <span>
+            <ExclamationCircleOutlined /> 具体原因
+          </span>
+        </div>
+        {violations.length > 0 ? (
           <List
             size="small"
-            dataSource={hitClauses}
+            dataSource={violations.slice(0, 4)}
             renderItem={(item) => (
               <List.Item>
-                <Text>{item}</Text>
-              </List.Item>
-            )}
-          />
-        </section>
-      )}
-
-      {showKeywordSection && (
-        <section className="result-section">
-          <div className="section-heading">命中关键词</div>
-          <Space wrap>
-            {result.triggered_keywords.map((k) => (
-              <Tag key={k} color="orange">
-                {k}
-              </Tag>
-            ))}
-          </Space>
-        </section>
-      )}
-
-      {violations.length > 0 && (
-        <section className="result-section">
-          <div className="section-heading">
-            <span>
-              <ExclamationCircleOutlined /> 违规点
-            </span>
-          </div>
-          <List
-            size="small"
-            dataSource={violations}
-            renderItem={(item) => (
-              <List.Item>
-                <div>
-                  <Text strong>{item.description || '（无描述）'}</Text>
-                  <div className="violation-meta">
-                    <Text type="secondary">{item.law_ref || '-'}</Text>
-                    {item.severity && <Tag>{item.severity}</Tag>}
-                  </div>
+                <div className="reason-row">
+                  <Text>{normalizeViolationText(item)}</Text>
+                  {item?.severity && <Tag>{item.severity}</Tag>}
                 </div>
               </List.Item>
             )}
           />
-        </section>
-      )}
+        ) : (
+          <Text type="secondary">未返回明确违规原因。</Text>
+        )}
+      </section>
 
-      {suggestions.length > 0 && (
-        <section className="result-section">
-          <div className="section-heading">
-            <span>
-              <CheckCircleOutlined /> 整改建议
-            </span>
-          </div>
-          <List size="small" dataSource={suggestions} renderItem={(t) => <List.Item>{t}</List.Item>} />
-        </section>
-      )}
+      <section className="result-section">
+        <div className="section-heading">
+          <span>
+            <FileSearchOutlined /> 引用依据
+          </span>
+        </div>
+        {hitClauses.length > 0 || sources.length > 0 ? (
+          <Space wrap>
+            {hitClauses.slice(0, 6).map((item) => (
+              <Tag key={item}>{item}</Tag>
+            ))}
+            {sources.slice(0, 4).map((item) => (
+              <Tag key={item} color="blue">
+                {item}
+              </Tag>
+            ))}
+          </Space>
+        ) : (
+          <Text type="secondary">暂无引用依据。</Text>
+        )}
+      </section>
 
-      {sources.length > 0 && (
-        <section className="result-section">
-          <div className="section-heading">
-            <span>
-              <FolderOpenOutlined /> 知识库参考
-            </span>
-          </div>
-          <List size="small" dataSource={sources} renderItem={(t) => <List.Item>{t}</List.Item>} />
-        </section>
-      )}
+      <section className="result-section">
+        <div className="section-heading">
+          <span>
+            <CheckCircleOutlined /> 建议修改
+          </span>
+        </div>
+        {suggestions.length > 0 ? (
+          <List size="small" dataSource={suggestions.slice(0, 5)} renderItem={(t) => <List.Item>{t}</List.Item>} />
+        ) : (
+          <Text type="secondary">暂无修改建议。</Text>
+        )}
+      </section>
     </div>
   )
 }
 
 export default function QueryPage() {
   const [form] = Form.useForm()
-  const watchedProjectId = Form.useWatch('project_id', form)
+  const watchedFiles = Form.useWatch('files', form) || []
   const [projects, setProjects] = useState([])
   const [projectsLoading, setProjectsLoading] = useState(true)
   const [loading, setLoading] = useState(false)
@@ -372,24 +337,27 @@ export default function QueryPage() {
     () => conversations.find((item) => item.id === activeConversationId) || null,
     [activeConversationId, conversations],
   )
-  const auditRecords = useMemo(
-    () => conversations.filter((item) => item.result),
-    [conversations],
-  )
   const groupedConversations = useMemo(
     () => groupConversationsByDate(conversations),
     [conversations],
   )
   const auditStats = useMemo(() => getAuditStats(conversations), [conversations])
+  const defaultProjectId = projects[0]?.id
 
   useEffect(() => {
     setProjectsLoading(true)
     api
       .get('/projects')
-      .then((res) => setProjects(res.data || []))
+      .then((res) => {
+        const loadedProjects = Array.isArray(res.data) ? res.data : []
+        setProjects(loadedProjects)
+        if (loadedProjects[0]?.id && !form.getFieldValue('project_id')) {
+          form.setFieldsValue({ project_id: loadedProjects[0].id })
+        }
+      })
       .catch(() => message.error('加载项目列表失败'))
       .finally(() => setProjectsLoading(false))
-  }, [])
+  }, [form])
 
   useEffect(() => {
     try {
@@ -404,6 +372,9 @@ export default function QueryPage() {
     setResult(null)
     setSubmitError(null)
     form.resetFields()
+    if (defaultProjectId) {
+      form.setFieldsValue({ project_id: defaultProjectId })
+    }
   }
 
   const selectConversation = (conversation) => {
@@ -424,9 +395,23 @@ export default function QueryPage() {
     if (activeConversationId === id) startNewConversation()
   }
 
+  const beforeUpload = (file) => {
+    if (file.size > MAX_FILE_SIZE) {
+      message.error(`${file.name} 超过 ${MAX_FILE_SIZE_MB}M，请压缩后再上传`)
+      return Upload.LIST_IGNORE
+    }
+    return false
+  }
+
   const onFinish = async (values) => {
     if (submitLock.current || loading) return
     const fileList = values.files || []
+    const oversizedFile = fileList.find((f) => (f.originFileObj || f).size > MAX_FILE_SIZE)
+    if (oversizedFile) {
+      message.warning(`单个文件不能超过 ${MAX_FILE_SIZE_MB}M`)
+      return
+    }
+
     const textValue = values.text?.trim()
     const urlValue = values.url?.trim()
     if (textValue && urlValue) {
@@ -459,15 +444,6 @@ export default function QueryPage() {
     const projectName = project?.name || '未命名项目'
     const createdAt = new Date().toISOString()
     const conversationId = activeConversationId || createConversationId()
-    const previousMessages = activeConversation?.messages || []
-    const userMessage = {
-      id: `${conversationId}-user-${createdAt}`,
-      role: 'user',
-      text: textValue,
-      url: urlValue,
-      fileNames,
-      createdAt,
-    }
 
     submitLock.current = true
     setLoading(true)
@@ -478,13 +454,6 @@ export default function QueryPage() {
     try {
       const res = await api.post('/query', fd)
       const nextResult = res.data
-      const assistantMessage = {
-        id: `${conversationId}-assistant-${createdAt}`,
-        role: 'assistant',
-        summary: nextResult.summary || '审核已完成，请查看右侧结论。',
-        result: nextResult,
-        createdAt: new Date().toISOString(),
-      }
       const nextConversation = {
         id: conversationId,
         title: compactText(inputSummary, '新合规审核'),
@@ -494,7 +463,11 @@ export default function QueryPage() {
         riskLevel: nextResult.risk_level,
         riskLevelCode: nextResult.risk_level_code,
         result: nextResult,
-        messages: [...previousMessages, userMessage, assistantMessage],
+        input: {
+          text: textValue,
+          url: urlValue,
+          fileNames,
+        },
         createdAt: activeConversation?.createdAt || createdAt,
         updatedAt: new Date().toISOString(),
       }
@@ -505,7 +478,7 @@ export default function QueryPage() {
         return [nextConversation, ...withoutCurrent].slice(0, 30)
       })
       form.setFieldsValue({ text: '', url: '', files: [] })
-      message.success('分析完成')
+      message.success('审核完成')
     } catch (e) {
       const msgText = formatRequestError(e)
       setSubmitError(msgText)
@@ -516,24 +489,22 @@ export default function QueryPage() {
     }
   }
 
-  const selectedProjectName =
-    activeConversation?.projectName ||
-    projects.find((item) => item.id === watchedProjectId)?.name ||
-    '选择项目后开始审核'
-  const activeRiskTone = getRiskTone(result)
-
   return (
     <div className="query-workspace">
-      <aside className="conversation-sidebar">
+      <aside className="history-column">
         <div className="brand-block">
           <div className="brand-mark">
             <SafetyCertificateOutlined />
           </div>
           <div>
-            <div className="brand-title">法务合规审核</div>
-            <div className="brand-subtitle">AI Compliance Desk</div>
+            <div className="brand-title">法务合规审核助手</div>
+            <div className="brand-subtitle">Compliance Review</div>
           </div>
         </div>
+
+        <Button type="primary" icon={<PlusOutlined />} block size="large" onClick={startNewConversation}>
+          新建审核
+        </Button>
 
         <div className="sidebar-stats">
           <div>
@@ -550,21 +521,17 @@ export default function QueryPage() {
           </div>
         </div>
 
-        <Button type="primary" icon={<PlusOutlined />} block size="large" onClick={startNewConversation}>
-          新对话
-        </Button>
-
-        <div className="sidebar-section">
+        <div className="history-section">
           <div className="sidebar-heading">
             <span>
-              <HistoryOutlined /> 对话历史
+              <HistoryOutlined /> 历史记录
             </span>
             <Tag>{conversations.length}</Tag>
           </div>
 
           <div className="conversation-list">
             {conversations.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无历史对话" />
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无历史记录" />
             ) : (
               Object.entries(groupedConversations).map(([dateLabel, items]) => (
                 <div className="history-group" key={dateLabel}>
@@ -581,7 +548,7 @@ export default function QueryPage() {
                       }}
                     >
                       <div className="conversation-item-head">
-                        <MessageOutlined />
+                        <FileTextOutlined />
                         <Text ellipsis>{conversation.title}</Text>
                         <Tooltip title="删除历史">
                           <Button
@@ -595,43 +562,14 @@ export default function QueryPage() {
                       <div className="conversation-preview">{conversation.preview}</div>
                       <div className="conversation-meta">
                         <span>{conversation.projectName}</span>
-                        <span>{formatConversationTime(conversation.updatedAt)}</span>
+                        <Tag color={getRiskColor(conversation.result)}>{getRiskLabel(conversation.result)}</Tag>
+                      </div>
+                      <div className="conversation-time">
+                        <ClockCircleOutlined /> {formatConversationTime(conversation.updatedAt)}
                       </div>
                     </div>
                   ))}
                 </div>
-              ))
-            )}
-          </div>
-        </div>
-
-        <div className="sidebar-section audit-history">
-          <div className="sidebar-heading">
-            <span>
-              <AuditOutlined /> 历史审核记录
-            </span>
-            <Tag>{auditRecords.length}</Tag>
-          </div>
-          <div className="audit-record-list">
-            {auditRecords.length === 0 ? (
-              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无审核记录" />
-            ) : (
-              auditRecords.slice(0, 8).map((record) => (
-                <button
-                  key={record.id}
-                  type="button"
-                  className={`audit-record-item risk-${getRiskTone(record.result)} ${
-                    record.id === activeConversationId ? 'active' : ''
-                  }`}
-                  onClick={() => selectConversation(record)}
-                >
-                  <span className="audit-record-dot" />
-                  <span className="audit-record-main">
-                    <Text ellipsis>{record.title}</Text>
-                    <small>{record.projectName}</small>
-                  </span>
-                  <Tag color={getRiskColor(record.result)}>{getRiskLabel(record.result)}</Tag>
-                </button>
               ))
             )}
           </div>
@@ -643,45 +581,14 @@ export default function QueryPage() {
         </a>
       </aside>
 
-      <main className="chat-column">
-        <header className="chat-header">
+      <main className="submit-column">
+        <div className="column-head">
           <div>
-            <div className="eyebrow">Legal Review Workspace</div>
-            <Title level={2}>合规审核工作台</Title>
-            <Paragraph type="secondary">
-              对话、上下文、审核结论与历史记录集中在同一个审阅桌面。
-            </Paragraph>
+            <div className="eyebrow">Submit</div>
+            <Title level={3}>提交审核材料</Title>
           </div>
-          <div className="header-status">
-            <Tag color="processing">前台免登录</Tag>
-            <Tag>{selectedProjectName}</Tag>
-            <Tag color={getRiskColor(result)}>{getRiskLabel(result)}</Tag>
-          </div>
-        </header>
-
-        <section className="context-strip" aria-label="当前审核概览">
-          <div className="context-card">
-            <MessageOutlined />
-            <div>
-              <span>{activeConversation?.messages?.length || 0}</span>
-              <small>当前对话消息</small>
-            </div>
-          </div>
-          <div className={`context-card risk-${activeRiskTone}`}>
-            <SafetyCertificateOutlined />
-            <div>
-              <span>{getRiskLabel(result)}</span>
-              <small>当前风险等级</small>
-            </div>
-          </div>
-          <div className="context-card">
-            <ClockCircleOutlined />
-            <div>
-              <span>{activeConversation ? formatConversationTime(activeConversation.updatedAt) : '-'}</span>
-              <small>最近更新时间</small>
-            </div>
-          </div>
-        </section>
+          <Tag color="processing">前台免登录</Tag>
+        </div>
 
         {submitError && (
           <Alert
@@ -694,129 +601,95 @@ export default function QueryPage() {
           />
         )}
 
-        <section className="messages-panel">
-          <Spin spinning={loading} tip="正在分析，请稍候...">
-            {!activeConversation?.messages?.length && !loading ? (
-              <div className="empty-chat">
-                <FileTextOutlined />
-                <Title level={3}>开始一次合规审核</Title>
-                <Paragraph type="secondary">
-                  选择项目后，可以输入待审核文案、粘贴网页网址或上传 PDF / Word / Excel / 图片附件。
-                </Paragraph>
-              </div>
-            ) : (
-              <div className="message-list">
-                {activeConversation?.messages?.map((item) => (
-                  <article key={item.id} className={`message-row ${item.role}`}>
-                    <div className="message-avatar">{item.role === 'user' ? '你' : 'AI'}</div>
-                    <div className="message-bubble">
-                      {item.role === 'user' ? (
-                        <>
-                          <div className="message-title">待审核内容</div>
-                          {item.text && <Paragraph>{item.text}</Paragraph>}
-                          {item.url && (
-                            <Paragraph>
-                              <LinkOutlined /> {item.url}
-                            </Paragraph>
-                          )}
-                          {item.fileNames?.length > 0 && (
-                            <Space wrap>
-                              {item.fileNames.map((name) => (
-                                <Tag key={name} icon={<FileTextOutlined />}>
-                                  {name}
-                                </Tag>
-                              ))}
-                            </Space>
-                          )}
-                        </>
-                      ) : (
-                        <>
-                          <div className="message-title">审核回复</div>
-                          <Paragraph>{item.summary}</Paragraph>
-                          <Space wrap>
-                            {item.result?.risk_level && (
-                              <Tag color={getRiskColor(item.result)}>风险等级：{item.result.risk_level}</Tag>
-                            )}
-                            {item.result?.requires_review && <Tag color="purple">需人工复核</Tag>}
-                          </Space>
-                        </>
-                      )}
+        <Spin spinning={loading} tip="正在审核材料...">
+          <Form form={form} layout="vertical" onFinish={onFinish} className="submit-form">
+            <div className="submit-scroll-area">
+              <Form.Item name="project_id" label="项目" rules={[{ required: true, message: '请选择项目' }]}>
+                <Select
+                  placeholder="选择项目"
+                  loading={projectsLoading}
+                  disabled={projectsLoading || loading}
+                  options={projects.map((p) => ({ label: p.name, value: p.id }))}
+                  showSearch
+                  optionFilterProp="label"
+                />
+              </Form.Item>
+
+              <Form.Item name="text" label="待审核文本">
+                <Input.TextArea
+                  rows={6}
+                  placeholder="粘贴广告文案、活动规则、合同条款等"
+                  disabled={loading}
+                  showCount
+                  maxLength={6000}
+                />
+              </Form.Item>
+
+              <Form.Item
+                name="url"
+                label="网页地址"
+                rules={[{ type: 'url', message: '请输入有效的网址（以 http:// 或 https:// 开头）' }]}
+              >
+                <Input allowClear prefix={<LinkOutlined />} placeholder="https://example.com/page" disabled={loading} />
+              </Form.Item>
+
+              <Form.Item
+                name="files"
+                label="附件"
+                valuePropName="fileList"
+                getValueFromEvent={(e) => e?.fileList ?? []}
+              >
+                <Dragger
+                  multiple
+                  beforeUpload={beforeUpload}
+                  maxCount={5}
+                  disabled={loading}
+                  className="material-uploader"
+                >
+                  <p className="ant-upload-drag-icon">
+                    <InboxOutlined />
+                  </p>
+                  <p className="ant-upload-text">拖拽文件到此处，或点击上传</p>
+                  <p className="ant-upload-hint">支持 PDF / Word / Excel / 图片，单个文件不超过 10M</p>
+                </Dragger>
+              </Form.Item>
+
+              <div className="attachment-summary">
+                <div className="attachment-summary-head">
+                  <span>已选附件</span>
+                  <Tag>{watchedFiles.length}</Tag>
+                </div>
+                {watchedFiles.length > 0 ? (
+                  watchedFiles.map((file) => (
+                    <div className="attachment-row" key={file.uid || file.name}>
+                      <FileTextOutlined />
+                      <Text ellipsis>{file.name}</Text>
+                      <small>{(((file.originFileObj || file).size || 0) / 1024 / 1024).toFixed(2)}M</small>
                     </div>
-                  </article>
-                ))}
-                {loading && (
-                  <article className="message-row assistant">
-                    <div className="message-avatar">AI</div>
-                    <div className="message-bubble">
-                      <div className="message-title">正在生成审核结论</div>
-                      <Paragraph type="secondary">正在读取内容、匹配规则并整理修改建议。</Paragraph>
-                    </div>
-                  </article>
+                  ))
+                ) : (
+                  <Text type="secondary">暂无附件</Text>
                 )}
               </div>
-            )}
-          </Spin>
-        </section>
+            </div>
 
-        <Form form={form} layout="vertical" onFinish={onFinish} className="composer-panel">
-          <div className="composer-grid">
-            <Form.Item name="project_id" label="项目" rules={[{ required: true, message: '请选择项目' }]}>
-              <Select
-                placeholder="选择项目"
-                loading={projectsLoading}
-                disabled={projectsLoading || loading}
-                options={projects.map((p) => ({ label: p.name, value: p.id }))}
-                showSearch
-                optionFilterProp="label"
-              />
-            </Form.Item>
-            <Form.Item
-              name="url"
-              label="网页网址"
-              rules={[{ type: 'url', message: '请输入有效的网址（以 http:// 或 https:// 开头）' }]}
-            >
-              <Input
-                allowClear
-                prefix={<LinkOutlined />}
-                placeholder="可粘贴网页地址，与待审核文本二选一"
-                disabled={loading}
-              />
-            </Form.Item>
-          </div>
-          <Form.Item name="text" label="待审核文本">
-            <Input.TextArea rows={3} placeholder="粘贴广告文案、活动规则、合同条款等" disabled={loading} />
-          </Form.Item>
-          <div className="composer-actions">
-            <Form.Item
-              name="files"
-              label="附件"
-              valuePropName="fileList"
-              getValueFromEvent={(e) => e?.fileList ?? []}
-            >
-              <Upload multiple beforeUpload={() => false} maxCount={5} disabled={loading}>
-                <Button icon={<UploadOutlined />} disabled={loading}>
-                  选择文件
-                </Button>
-              </Upload>
-            </Form.Item>
-            <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={loading} disabled={loading}>
-              提交审核
-            </Button>
-          </div>
-        </Form>
+            <div className="submit-action-bar">
+              <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={loading} disabled={loading} block size="large">
+                开始审核
+              </Button>
+            </div>
+          </Form>
+        </Spin>
       </main>
 
       <aside className="result-column">
-        <div className="result-panel">
-          <div className="result-panel-head">
-            <div>
-              <div className="eyebrow">Review Result</div>
-              <Title level={3}>审核结果</Title>
-            </div>
-            {result?.risk_level && <Tag color={getRiskColor(result)}>{result.risk_level}</Tag>}
+        <div className="result-header">
+          <div>
+            <div className="eyebrow">Result</div>
+            <Title level={2}>审核结果</Title>
           </div>
-          <ResultSections result={result} />
         </div>
+        <ResultSections result={result} />
       </aside>
     </div>
   )
