@@ -18,6 +18,7 @@ MAX_REDIRECTS = 5
 MAX_RESPONSE_BYTES = 1_000_000
 MAX_TEXT_CHARS = 20_000
 MAX_IMAGE_BYTES = 5_000_000
+DEFAULT_MAX_AUDIT_IMAGES = 5
 USER_AGENT = "LegalComplianceAssistant/1.0"
 LOCALHOST_NAMES = {"localhost", "127.0.0.1", "::1"}
 SUPPORTED_IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
@@ -143,6 +144,7 @@ class WebpageText:
     description: str
     text: str
     audit_image: WebpageAuditImage | None = None
+    audit_images: tuple[WebpageAuditImage, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -621,34 +623,53 @@ def _is_auditable_size(width: int | None, height: int | None) -> bool:
     return width >= 100 and height >= 60 and area >= 12_000 and 0.18 <= ratio <= 8
 
 
-async def _fetch_audit_image(candidates: list[_ImageCandidate], page_url: str) -> WebpageAuditImage | None:
-    for candidate in _rank_image_candidates(candidates, page_url)[:6]:
+def _max_audit_images() -> int:
+    try:
+        value = int(os.environ.get("WEBPAGE_MAX_AUDIT_IMAGES", str(DEFAULT_MAX_AUDIT_IMAGES)))
+    except ValueError:
+        return DEFAULT_MAX_AUDIT_IMAGES
+    return max(1, min(value, 10))
+
+
+async def _fetch_audit_images(candidates: list[_ImageCandidate], page_url: str) -> list[WebpageAuditImage]:
+    images: list[WebpageAuditImage] = []
+    seen_final_urls: set[str] = set()
+    max_images = _max_audit_images()
+    max_candidates = max(6, max_images * 3)
+    for candidate in _rank_image_candidates(candidates, page_url)[:max_candidates]:
         try:
             final_url, media_type, content = await _fetch_image_bytes(candidate.url)
         except Exception:
+            continue
+        if final_url in seen_final_urls:
             continue
         detected_size = _image_size(media_type, content)
         width = detected_size[0] if detected_size else candidate.width
         height = detected_size[1] if detected_size else candidate.height
         if not _is_auditable_size(width, height):
             continue
-        return WebpageAuditImage(
-            url=final_url,
-            media_type=media_type,
-            content=content,
-            reason=candidate.reason,
-            alt=candidate.alt,
-            width=width,
-            height=height,
-            score=candidate.score,
+        seen_final_urls.add(final_url)
+        images.append(
+            WebpageAuditImage(
+                url=final_url,
+                media_type=media_type,
+                content=content,
+                reason=candidate.reason,
+                alt=candidate.alt,
+                width=width,
+                height=height,
+                score=candidate.score,
+            )
         )
-    return None
+        if len(images) >= max_images:
+            break
+    return images
 
 
 async def fetch_webpage_text(raw_url: str) -> WebpageText:
     final_url, content_type, body = await _fetch_bytes(raw_url)
     decoded = _decode_response(body, content_type)
-    audit_image = None
+    audit_images: list[WebpageAuditImage] = []
 
     if "text/plain" in content_type:
         text = _compact_text(decoded.splitlines())
@@ -660,9 +681,9 @@ async def fetch_webpage_text(raw_url: str) -> WebpageText:
         title = _compact_text(parser.title_parts)
         description = parser.description[:1000]
         text = _compact_text(parser.text_parts)
-        audit_image = await _fetch_audit_image(parser.image_candidates, final_url)
+        audit_images = await _fetch_audit_images(parser.image_candidates, final_url)
 
-    if not text and not audit_image:
+    if not text and not audit_images:
         raise WebpageFetchError("未能从网页中提取到可审核文字或主视觉图片")
 
     return WebpageText(
@@ -670,5 +691,6 @@ async def fetch_webpage_text(raw_url: str) -> WebpageText:
         title=title,
         description=description,
         text=text,
-        audit_image=audit_image,
+        audit_image=audit_images[0] if audit_images else None,
+        audit_images=tuple(audit_images),
     )
