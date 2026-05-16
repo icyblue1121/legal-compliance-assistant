@@ -40,6 +40,8 @@ const { Dragger } = Upload
 const HISTORY_STORAGE_KEY = 'legal-compliance-query-conversations-v1'
 const MAX_FILE_SIZE_MB = 10
 const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
+const HISTORY_TITLE_MAX_LENGTH = 48
+const HISTORY_PREVIEW_MAX_LENGTH = 88
 
 function formatRequestError(err) {
   const d = err?.response?.data?.detail
@@ -66,7 +68,7 @@ function readStoredConversations() {
   try {
     const raw = window.localStorage.getItem(HISTORY_STORAGE_KEY)
     const parsed = raw ? JSON.parse(raw) : []
-    return Array.isArray(parsed) ? parsed : []
+    return Array.isArray(parsed) ? parsed.map(normalizeStoredConversation).filter(Boolean) : []
   } catch {
     return []
   }
@@ -76,12 +78,12 @@ function createConversationId() {
   return `conversation-${Date.now()}-${Math.random().toString(16).slice(2)}`
 }
 
-function compactText(value, fallback = '新合规审核') {
+function compactText(value, fallback = '新合规审核', maxLength = 32) {
   const normalized = String(value || '')
     .replace(/\s+/g, ' ')
     .trim()
   if (!normalized) return fallback
-  return normalized.length > 32 ? `${normalized.slice(0, 32)}...` : normalized
+  return normalized.length > maxLength ? `${normalized.slice(0, maxLength)}...` : normalized
 }
 
 function formatConversationTime(value) {
@@ -124,10 +126,103 @@ function getFileNames(fileList) {
 }
 
 function buildInputSummary({ textValue, urlValue, fileNames }) {
-  if (textValue) return compactText(textValue, '文本审核')
-  if (urlValue) return compactText(urlValue, '网页审核')
-  if (fileNames.length > 0) return compactText(fileNames.join('、'), '附件审核')
+  if (textValue) return compactText(`文本：${textValue}`, '文本审核', HISTORY_PREVIEW_MAX_LENGTH)
+  if (urlValue) return compactText(`网页：${urlValue}`, '网页审核', HISTORY_PREVIEW_MAX_LENGTH)
+  if (fileNames.length > 0) return compactText(`附件：${fileNames.join('、')}`, '附件审核', HISTORY_PREVIEW_MAX_LENGTH)
   return '新合规审核'
+}
+
+function getUrlLabel(urlValue) {
+  const raw = String(urlValue || '').trim()
+  if (!raw) return ''
+  try {
+    const parsed = new URL(raw)
+    const host = parsed.hostname.replace(/^www\./, '')
+    const path = parsed.pathname.replace(/\/+$/, '')
+    const concisePath = path && path !== '/' ? path.split('/').filter(Boolean).slice(0, 2).join('/') : ''
+    return concisePath ? `${host}/${concisePath}` : host
+  } catch {
+    return compactText(raw, '', 34)
+  }
+}
+
+function getTextSubject(textValue) {
+  const normalized = String(textValue || '')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!normalized) return ''
+
+  const activityMatch = normalized.match(/[^。！？!?；;]{0,18}(活动|促销|推广|广告|页面|专题|落地页|报名|抽奖|优惠|赛事|发布会)[^。！？!?；;]{0,26}/)
+  return compactText(activityMatch?.[0] || normalized, '文本内容', 34)
+}
+
+function getAuditSubject({ textValue, urlValue, fileNames }) {
+  if (urlValue) return `网站审核：${getUrlLabel(urlValue)}`
+  if (textValue) return `活动/文案审核：${getTextSubject(textValue)}`
+  if (fileNames.length > 0) {
+    const firstFile = compactText(fileNames[0], '附件', 24)
+    return fileNames.length > 1 ? `附件审核：${firstFile} 等${fileNames.length}个文件` : `附件审核：${firstFile}`
+  }
+  return '新合规审核'
+}
+
+function getResultKeywords(result) {
+  const explicit = Array.isArray(result?.triggered_keywords) ? result.triggered_keywords : []
+  const violationRefs = Array.isArray(result?.hit_clauses) ? result.hit_clauses : []
+  return [...explicit, ...violationRefs]
+    .map((item) => String(item || '').trim())
+    .filter(Boolean)
+    .slice(0, 2)
+}
+
+function buildConversationTitle({ textValue, urlValue, fileNames, result }) {
+  const subject = getAuditSubject({ textValue, urlValue, fileNames })
+  const details = []
+
+  if (result) {
+    details.push(`${getRiskLabel(result)}风险`)
+  }
+
+  const keywords = getResultKeywords(result)
+  if (keywords.length > 0) {
+    details.push(`关注${keywords.join('、')}`)
+  } else if (result?.summary) {
+    details.push(compactText(result.summary, '', 18))
+  }
+
+  return compactText([subject, ...details].filter(Boolean).join(' · '), '新合规审核', HISTORY_TITLE_MAX_LENGTH)
+}
+
+function getConversationInput(conversation) {
+  const input = conversation?.input || {}
+  return {
+    textValue: input.text || '',
+    urlValue: input.url || conversation?.result?.source_url || '',
+    fileNames: Array.isArray(input.fileNames) ? input.fileNames : [],
+  }
+}
+
+function getConversationDisplayTitle(conversation) {
+  const input = getConversationInput(conversation)
+  const hasAuditableInput = input.textValue || input.urlValue || input.fileNames.length > 0 || conversation?.result
+  if (!hasAuditableInput && conversation?.title) {
+    return compactText(conversation.title, '新合规审核', HISTORY_TITLE_MAX_LENGTH)
+  }
+  return buildConversationTitle({
+    ...input,
+    result: conversation?.result || null,
+  }) || compactText(conversation?.title, '新合规审核', HISTORY_TITLE_MAX_LENGTH)
+}
+
+function normalizeStoredConversation(item) {
+  if (!item || typeof item !== 'object') return null
+  const input = getConversationInput(item)
+  const preview = item.preview || buildInputSummary(input)
+  return {
+    ...item,
+    title: getConversationDisplayTitle(item),
+    preview: compactText(preview, '新合规审核', HISTORY_PREVIEW_MAX_LENGTH),
+  }
 }
 
 function groupConversationsByDate(conversations) {
@@ -474,7 +569,12 @@ export default function QueryPage() {
       const nextResult = res.data
       const nextConversation = {
         id: conversationId,
-        title: compactText(inputSummary, '新合规审核'),
+        title: buildConversationTitle({
+          textValue,
+          urlValue,
+          fileNames,
+          result: nextResult,
+        }),
         preview: inputSummary,
         project_id: values.project_id,
         projectName,
@@ -559,48 +659,53 @@ export default function QueryPage() {
               Object.entries(groupedConversations).map(([dateLabel, items]) => (
                 <div className="history-group" key={dateLabel}>
                   <div className="history-group-title">{dateLabel}</div>
-                  {items.map((conversation) => (
-                    <div
-                      key={conversation.id}
-                      className={`conversation-item ${conversation.id === activeConversationId ? 'active' : ''}`}
-                      role="button"
-                      tabIndex={0}
-                      onClick={() => selectConversation(conversation)}
-                      onKeyDown={(event) => {
-                        if (event.key === 'Enter') selectConversation(conversation)
-                      }}
-                    >
-                      <div className="conversation-item-head">
-                        <FileTextOutlined />
-                        <Text ellipsis>{conversation.title}</Text>
-                        <Popconfirm
-                          title="归档这条对话？"
-                          description="归档后可在后台管理的已归档对话中查看。"
-                          okText="归档"
-                          cancelText="取消"
-                          placement="right"
-                          onConfirm={(event) => archiveConversation(event, conversation)}
-                        >
-                          <Tooltip title="归档对话">
-                            <Button
-                              type="text"
-                              size="small"
-                              icon={<InboxOutlined />}
-                              onClick={(event) => event.stopPropagation()}
-                            />
+                  {items.map((conversation) => {
+                    const conversationTitle = getConversationDisplayTitle(conversation)
+                    return (
+                      <div
+                        key={conversation.id}
+                        className={`conversation-item ${conversation.id === activeConversationId ? 'active' : ''}`}
+                        role="button"
+                        tabIndex={0}
+                        onClick={() => selectConversation(conversation)}
+                        onKeyDown={(event) => {
+                          if (event.key === 'Enter') selectConversation(conversation)
+                        }}
+                      >
+                        <div className="conversation-item-head">
+                          <FileTextOutlined />
+                          <Tooltip title={conversationTitle}>
+                            <Text className="conversation-title">{conversationTitle}</Text>
                           </Tooltip>
-                        </Popconfirm>
+                          <Popconfirm
+                            title="归档这条对话？"
+                            description="归档后可在后台管理的已归档对话中查看。"
+                            okText="归档"
+                            cancelText="取消"
+                            placement="right"
+                            onConfirm={(event) => archiveConversation(event, conversation)}
+                          >
+                            <Tooltip title="归档对话">
+                              <Button
+                                type="text"
+                                size="small"
+                                icon={<InboxOutlined />}
+                                onClick={(event) => event.stopPropagation()}
+                              />
+                            </Tooltip>
+                          </Popconfirm>
+                        </div>
+                        <div className="conversation-preview">{conversation.preview}</div>
+                        <div className="conversation-meta">
+                          <span>{conversation.projectName}</span>
+                          <Tag color={getRiskColor(conversation.result)}>{getRiskLabel(conversation.result)}</Tag>
+                        </div>
+                        <div className="conversation-time">
+                          <ClockCircleOutlined /> {formatConversationTime(conversation.updatedAt)}
+                        </div>
                       </div>
-                      <div className="conversation-preview">{conversation.preview}</div>
-                      <div className="conversation-meta">
-                        <span>{conversation.projectName}</span>
-                        <Tag color={getRiskColor(conversation.result)}>{getRiskLabel(conversation.result)}</Tag>
-                      </div>
-                      <div className="conversation-time">
-                        <ClockCircleOutlined /> {formatConversationTime(conversation.updatedAt)}
-                      </div>
-                    </div>
-                  ))}
+                    )
+                  })}
                 </div>
               ))
             )}
