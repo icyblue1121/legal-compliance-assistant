@@ -13,7 +13,7 @@ from sqlalchemy import select
 from app.db import get_db
 from app.models.project import Project
 from app.models.query import Query
-from app.services import llm, knowledge, risk, alert, webpage
+from app.services import llm, knowledge, risk, alert, webpage, webpage_screenshot
 
 UPLOAD_DIR = os.environ.get("UPLOAD_DIR", "/app/uploads")
 ALLOWED_TYPES = {
@@ -29,6 +29,15 @@ ALLOWED_TYPES = {
 IMAGE_TYPES = {"image/jpeg", "image/png", "image/webp"}
 
 router = APIRouter(tags=["query"])
+
+
+def _webpage_audit_images(webpage_result: webpage.WebpageText | None) -> list[webpage.WebpageAuditImage]:
+    if not webpage_result:
+        return []
+    images = list(webpage_result.audit_images or ())
+    if not images and webpage_result.audit_image:
+        images.append(webpage_result.audit_image)
+    return images
 
 
 @router.get("/projects")
@@ -142,6 +151,7 @@ async def submit_query(
         )
 
     webpage_result = None
+    webpage_audit_images: list[webpage.WebpageAuditImage] = []
     if url:
         try:
             webpage_result = await webpage.fetch_webpage_text(url)
@@ -157,34 +167,92 @@ async def submit_query(
             webpage_parts.append(f"【网页描述】{webpage_result.description}")
         if webpage_result.text:
             webpage_parts.append(f"【网页可见文字】\n{webpage_result.text}")
-        if webpage_result.audit_image:
-            webpage_parts.append(
-                "\n".join(
+        webpage_audit_images = _webpage_audit_images(webpage_result)
+        webpage_visual_evidence_count = len(webpage_audit_images)
+        if webpage_audit_images:
+            image_lines = ["【网页审核图片】"]
+            for index, audit_image in enumerate(webpage_audit_images, start=1):
+                image_lines.extend(
                     [
-                        f"【网页审核图片】{webpage_result.audit_image.url}",
-                        f"抓取依据：{webpage_result.audit_image.reason}",
-                        "说明：系统仅选择主视觉、宣传海报、Banner 或图像化文字候选，过滤按钮、图标和装饰图。",
+                        f"- 图片{index}: {audit_image.url}",
+                        f"  抓取依据：{audit_image.reason}",
                     ]
                 )
+                if audit_image.alt:
+                    image_lines.append(f"  图片替代文字：{audit_image.alt}")
+            image_lines.append(
+                "说明：系统选择主视觉、宣传海报、Banner、轮播图或图像化文字候选，过滤按钮、图标和装饰图。"
             )
-            image_inputs.append(
-                {
-                    "base64": base64.b64encode(webpage_result.audit_image.content).decode(),
-                    "media_type": webpage_result.audit_image.media_type,
-                }
+            webpage_parts.append(
+                "\n".join(image_lines)
             )
-            image_reviews.append(
-                {
-                    "source": "webpage",
-                    "url": webpage_result.audit_image.url,
-                    "media_type": webpage_result.audit_image.media_type,
-                    "width": webpage_result.audit_image.width,
-                    "height": webpage_result.audit_image.height,
-                    "reason": webpage_result.audit_image.reason,
-                    "selected_for_review": True,
-                    "review_status": "selected",
-                    "note": "已作为本次 AI 视觉审核图片",
-                }
+            for index, audit_image in enumerate(webpage_audit_images, start=1):
+                image_inputs.append(
+                    {
+                        "base64": base64.b64encode(audit_image.content).decode(),
+                        "media_type": audit_image.media_type,
+                    }
+                )
+                image_reviews.append(
+                    {
+                        "source": "webpage",
+                        "evidence_type": "extracted_image",
+                        "index": index,
+                        "url": audit_image.url,
+                        "media_type": audit_image.media_type,
+                        "width": audit_image.width,
+                        "height": audit_image.height,
+                        "reason": audit_image.reason,
+                        "selected_for_review": True,
+                        "review_status": "selected",
+                        "note": "已作为本次 AI 视觉审核图片",
+                    }
+                )
+            if len(webpage_audit_images) > 1:
+                warnings.append(
+                    f"已抓取 {len(webpage_audit_images)} 张网页主视觉/轮播/海报图片：系统将尝试对全部图片进行 AI 视觉审核。"
+                )
+        if webpage_screenshot.screenshot_audit_enabled():
+            try:
+                screenshot_images = await webpage_screenshot.capture_webpage_screenshots(webpage_result.url)
+            except Exception as exc:
+                warnings.append(f"网页截图证据生成失败，已继续使用网页文字和候选图片审核：{exc}")
+                screenshot_images = []
+            if screenshot_images:
+                webpage_visual_evidence_count += len(screenshot_images)
+                screenshot_lines = ["【网页截图证据】"]
+                for index, screenshot in enumerate(screenshot_images, start=1):
+                    screenshot_lines.append(f"- 截图{index}: {screenshot.reason}")
+                    image_inputs.append(
+                        {
+                            "base64": base64.b64encode(screenshot.content).decode(),
+                            "media_type": screenshot.media_type,
+                        }
+                    )
+                    image_reviews.append(
+                        {
+                            "source": "webpage",
+                            "evidence_type": "screenshot",
+                            "index": index,
+                            "label": screenshot.label,
+                            "url": screenshot.url,
+                            "media_type": screenshot.media_type,
+                            "width": screenshot.width,
+                            "height": screenshot.height,
+                            "reason": screenshot.reason,
+                            "selected_for_review": True,
+                            "review_status": "selected",
+                            "note": "已作为本次 AI 视觉审核截图证据",
+                        }
+                    )
+                screenshot_lines.append(
+                    "说明：截图用于补充页面真实排版、叠加文案、按钮诱导、免责声明位置与页面上下文。"
+                )
+                webpage_parts.append("\n".join(screenshot_lines))
+        if webpage_visual_evidence_count:
+            webpage_parts.append(
+                "【网页视觉审核要求】请先逐张识别网页图片与截图中的可见文字、活动规则、价格、功效、排序、奖励、按钮引导和免责声明，"
+                "再结合网页可见文字与整体版式进行合规审核。"
             )
         input_text_parts.append("\n".join(webpage_parts))
 
@@ -292,10 +360,11 @@ async def submit_query(
         "hit_clauses": _hit_clauses,
         "source_url": webpage_result.url if webpage_result else None,
         "source_image_url": (
-            webpage_result.audit_image.url
-            if webpage_result and webpage_result.audit_image
+            webpage_audit_images[0].url
+            if webpage_audit_images
             else None
         ),
+        "source_image_urls": [image.url for image in webpage_audit_images],
         "warnings": warnings,
     }
 

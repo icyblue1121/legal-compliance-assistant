@@ -5,6 +5,7 @@ import base64
 import pytest
 from httpx import AsyncClient
 
+from app.services.webpage_screenshot import WebpageScreenshot
 from app.services.webpage import WebpageAuditImage, WebpageText
 
 
@@ -378,8 +379,10 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
         )
 
     async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
-        assert "【网页审核图片】https://example.com/hero.png" in user_content
+        assert "【网页审核图片】" in user_content
+        assert "图片1: https://example.com/hero.png" in user_content
         assert "过滤按钮、图标和装饰图" in user_content
+        assert "【网页视觉审核要求】" in user_content
         assert image_base64 is None
         assert kwargs["image_inputs"] == [
             {
@@ -410,6 +413,8 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
     assert body["image_reviews"] == [
         {
             "source": "webpage",
+            "evidence_type": "extracted_image",
+            "index": 1,
             "url": "https://example.com/hero.png",
             "media_type": "image/png",
             "width": 1200,
@@ -424,6 +429,170 @@ async def test_query_url_passes_webpage_audit_image_to_llm(
     detail = await http.get(f"/api/admin/queries/{body['query_id']}", headers=super_headers)
     assert detail.status_code == 200, detail.text
     assert detail.json()["ai_response"]["image_reviews"][0]["url"] == "https://example.com/hero.png"
+
+
+@pytest.mark.asyncio
+async def test_query_url_passes_multiple_webpage_audit_images_to_llm(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_multi_image_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    first_image = b"first-webpage-image"
+    second_image = b"second-webpage-image"
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        images = (
+            WebpageAuditImage(
+                url="https://example.com/hero.png",
+                media_type="image/png",
+                content=first_image,
+                reason="靠近页面首屏、命中主视觉/宣传/图像化文字语义",
+                width=1200,
+                height=600,
+                score=100,
+            ),
+            WebpageAuditImage(
+                url="https://example.com/slide.png",
+                media_type="image/png",
+                content=second_image,
+                reason="位于轮播组件",
+                width=1200,
+                height=600,
+                score=90,
+            ),
+        )
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="",
+            text="页面文字",
+            audit_image=images[0],
+            audit_images=images,
+        )
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert "图片1: https://example.com/hero.png" in user_content
+        assert "图片2: https://example.com/slide.png" in user_content
+        assert kwargs["image_inputs"] == [
+            {"base64": base64.b64encode(first_image).decode(), "media_type": "image/png"},
+            {"base64": base64.b64encode(second_image).decode(), "media_type": "image/png"},
+        ]
+        return {
+            "risk_score": 20,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "ok",
+        }
+
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+    )
+
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["source_image_url"] == "https://example.com/hero.png"
+    assert body["source_image_urls"] == [
+        "https://example.com/hero.png",
+        "https://example.com/slide.png",
+    ]
+    assert [item["evidence_type"] for item in body["image_reviews"]] == [
+        "extracted_image",
+        "extracted_image",
+    ]
+    assert any("2 张网页主视觉" in warning for warning in body["warnings"])
+
+
+@pytest.mark.asyncio
+async def test_query_url_adds_screenshot_evidence_when_enabled(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_screenshot_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    first_screenshot = b"first-screenshot"
+    second_screenshot = b"second-screenshot"
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        return WebpageText(
+            url="https://example.com/ad",
+            title="活动页",
+            description="",
+            text="页面文字",
+        )
+
+    async def fake_capture_webpage_screenshots(raw_url: str):
+        assert raw_url == "https://example.com/ad"
+        return [
+            WebpageScreenshot(
+                url=raw_url,
+                media_type="image/png",
+                content=first_screenshot,
+                reason="首屏截图，浏览器渲染后视口 1365x768，滚动位置 0px",
+                label="首屏截图",
+                width=1365,
+                height=768,
+            ),
+            WebpageScreenshot(
+                url=raw_url,
+                media_type="image/png",
+                content=second_screenshot,
+                reason="页面截图切片2，浏览器渲染后视口 1365x768，滚动位置 768px",
+                label="页面截图切片2",
+                width=1365,
+                height=768,
+            ),
+        ]
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert "【网页截图证据】" in user_content
+        assert "首屏截图" in user_content
+        assert "【网页视觉审核要求】" in user_content
+        assert kwargs["image_inputs"] == [
+            {"base64": base64.b64encode(first_screenshot).decode(), "media_type": "image/png"},
+            {"base64": base64.b64encode(second_screenshot).decode(), "media_type": "image/png"},
+        ]
+        return {
+            "risk_score": 20,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "ok",
+        }
+
+    monkeypatch.setenv("WEBPAGE_SCREENSHOT_AUDIT", "true")
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr("app.api.query.webpage_screenshot.capture_webpage_screenshots", fake_capture_webpage_screenshots)
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/ad"},
+    )
+
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert [item["evidence_type"] for item in body["image_reviews"]] == ["screenshot", "screenshot"]
+    assert [item["review_status"] for item in body["image_reviews"]] == ["processed", "processed"]
 
 
 @pytest.mark.asyncio
