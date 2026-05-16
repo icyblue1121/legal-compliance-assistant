@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   Alert,
   Button,
@@ -42,6 +42,10 @@ const MAX_FILE_SIZE_MB = 10
 const MAX_FILE_SIZE = MAX_FILE_SIZE_MB * 1024 * 1024
 const HISTORY_TITLE_MAX_LENGTH = 48
 const HISTORY_PREVIEW_MAX_LENGTH = 88
+const DEFAULT_COLUMN_RATIOS = [2, 3, 5]
+const MIN_COLUMN_WIDTHS = [220, 280, 420]
+const COLUMN_RESIZER_WIDTH = 10
+const KEYBOARD_RESIZE_STEP = 24
 
 function formatRequestError(err) {
   const d = err?.response?.data?.detail
@@ -123,6 +127,54 @@ function getRiskLabel(result) {
 
 function getFileNames(fileList) {
   return fileList.map((f) => f.name).filter(Boolean)
+}
+
+function getDefaultColumnWidths(containerWidth) {
+  const availableWidth = Math.max(0, containerWidth - COLUMN_RESIZER_WIDTH * 2)
+  const ratioTotal = DEFAULT_COLUMN_RATIOS.reduce((sum, value) => sum + value, 0)
+  return DEFAULT_COLUMN_RATIOS.map((ratio) => (availableWidth * ratio) / ratioTotal)
+}
+
+function resizeColumnPair(widths, dividerIndex, delta) {
+  const next = [...widths]
+  const leftIndex = dividerIndex
+  const rightIndex = dividerIndex + 1
+  const minLeft = MIN_COLUMN_WIDTHS[leftIndex]
+  const minRight = MIN_COLUMN_WIDTHS[rightIndex]
+  const clampedDelta = Math.max(minLeft - next[leftIndex], Math.min(delta, next[rightIndex] - minRight))
+
+  next[leftIndex] += clampedDelta
+  next[rightIndex] -= clampedDelta
+
+  return next
+}
+
+function fitColumnWidths(widths, containerWidth) {
+  const availableWidth = Math.max(0, containerWidth - COLUMN_RESIZER_WIDTH * 2)
+  const minTotal = MIN_COLUMN_WIDTHS.reduce((sum, value) => sum + value, 0)
+  if (!availableWidth || availableWidth < minTotal) return null
+
+  const currentTotal = widths.reduce((sum, value) => sum + value, 0)
+  if (!currentTotal) return getDefaultColumnWidths(containerWidth)
+
+  const scaled = widths.map((value) => (value / currentTotal) * availableWidth)
+  let next = scaled.map((value, index) => Math.max(value, MIN_COLUMN_WIDTHS[index]))
+  let overflow = next.reduce((sum, value) => sum + value, 0) - availableWidth
+
+  while (overflow > 0.5) {
+    const shrinkable = next
+      .map((value, index) => ({ index, room: value - MIN_COLUMN_WIDTHS[index] }))
+      .filter((item) => item.room > 0.5)
+    const roomTotal = shrinkable.reduce((sum, item) => sum + item.room, 0)
+    if (!roomTotal) break
+    shrinkable.forEach((item) => {
+      const shrink = Math.min(item.room, (overflow * item.room) / roomTotal)
+      next[item.index] -= shrink
+    })
+    overflow = next.reduce((sum, value) => sum + value, 0) - availableWidth
+  }
+
+  return next
 }
 
 function buildInputSummary({ textValue, urlValue, fileNames }) {
@@ -425,8 +477,11 @@ export default function QueryPage() {
   const [submitError, setSubmitError] = useState(null)
   const [conversations, setConversations] = useState(() => readStoredConversations())
   const [activeConversationId, setActiveConversationId] = useState(null)
+  const [columnWidths, setColumnWidths] = useState(null)
   const submitLock = useRef(false)
   const activeConversationIdRef = useRef(activeConversationId)
+  const workspaceRef = useRef(null)
+  const columnWidthsRef = useRef(columnWidths)
 
   const activeConversation = useMemo(
     () => conversations.find((item) => item.id === activeConversationId) || null,
@@ -438,15 +493,101 @@ export default function QueryPage() {
   )
   const auditStats = useMemo(() => getAuditStats(conversations), [conversations])
   const defaultProjectId = projects[0]?.id
+  const queryWorkspaceStyle = useMemo(
+    () => (
+      columnWidths
+        ? {
+            gridTemplateColumns: `${columnWidths[0]}px ${COLUMN_RESIZER_WIDTH}px ${columnWidths[1]}px ${COLUMN_RESIZER_WIDTH}px ${columnWidths[2]}px`,
+          }
+        : undefined
+    ),
+    [columnWidths],
+  )
 
   useEffect(() => {
     activeConversationIdRef.current = activeConversationId
   }, [activeConversationId])
 
+  useEffect(() => {
+    columnWidthsRef.current = columnWidths
+  }, [columnWidths])
+
   const setActiveConversation = (id) => {
     activeConversationIdRef.current = id
     setActiveConversationId(id)
   }
+
+  const getWorkspaceWidth = useCallback(() => {
+    return workspaceRef.current?.getBoundingClientRect().width || 0
+  }, [])
+
+  const getResolvedColumnWidths = useCallback(() => {
+    const containerWidth = getWorkspaceWidth()
+    return columnWidthsRef.current || getDefaultColumnWidths(containerWidth)
+  }, [getWorkspaceWidth])
+
+  const applyColumnResize = useCallback(
+    (dividerIndex, delta) => {
+      const containerWidth = getWorkspaceWidth()
+      if (!containerWidth) return
+
+      setColumnWidths((currentWidths) => {
+        const baseWidths = currentWidths || getDefaultColumnWidths(containerWidth)
+        return resizeColumnPair(baseWidths, dividerIndex, delta)
+      })
+    },
+    [getWorkspaceWidth],
+  )
+
+  const startColumnResize = useCallback(
+    (event, dividerIndex) => {
+      if (event.pointerType === 'mouse' && event.button !== 0) return
+      event.preventDefault()
+
+      const startX = event.clientX
+      const startWidths = getResolvedColumnWidths()
+      document.body.classList.add('is-resizing-query-layout')
+
+      const handlePointerMove = (moveEvent) => {
+        const delta = moveEvent.clientX - startX
+        setColumnWidths(resizeColumnPair(startWidths, dividerIndex, delta))
+      }
+
+      const stopResize = () => {
+        document.body.classList.remove('is-resizing-query-layout')
+        window.removeEventListener('pointermove', handlePointerMove)
+        window.removeEventListener('pointerup', stopResize)
+        window.removeEventListener('pointercancel', stopResize)
+      }
+
+      window.addEventListener('pointermove', handlePointerMove)
+      window.addEventListener('pointerup', stopResize)
+      window.addEventListener('pointercancel', stopResize)
+    },
+    [getResolvedColumnWidths],
+  )
+
+  const handleColumnResizerKeyDown = useCallback(
+    (event, dividerIndex) => {
+      if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+      event.preventDefault()
+      const direction = event.key === 'ArrowRight' ? 1 : -1
+      applyColumnResize(dividerIndex, direction * KEYBOARD_RESIZE_STEP)
+    },
+    [applyColumnResize],
+  )
+
+  useEffect(() => {
+    const handleResize = () => {
+      setColumnWidths((currentWidths) => {
+        if (!currentWidths) return null
+        return fitColumnWidths(currentWidths, getWorkspaceWidth())
+      })
+    }
+
+    window.addEventListener('resize', handleResize)
+    return () => window.removeEventListener('resize', handleResize)
+  }, [getWorkspaceWidth])
 
   useEffect(() => {
     setProjectsLoading(true)
@@ -613,7 +754,7 @@ export default function QueryPage() {
   }
 
   return (
-    <div className="query-workspace">
+    <div className="query-workspace" ref={workspaceRef} style={queryWorkspaceStyle}>
       <aside className="history-column">
         <div className="brand-block">
           <div className="brand-mark">
@@ -717,6 +858,18 @@ export default function QueryPage() {
           后台管理
         </a>
       </aside>
+
+      <div
+        className="column-resizer"
+        role="separator"
+        aria-label="调整历史记录与提交材料栏宽"
+        aria-orientation="vertical"
+        tabIndex={0}
+        onPointerDown={(event) => startColumnResize(event, 0)}
+        onKeyDown={(event) => handleColumnResizerKeyDown(event, 0)}
+      >
+        <span />
+      </div>
 
       <main className="submit-column">
         <div className="column-head">
@@ -826,6 +979,18 @@ export default function QueryPage() {
           </div>
         </Form>
       </main>
+
+      <div
+        className="column-resizer"
+        role="separator"
+        aria-label="调整提交材料与审核结果栏宽"
+        aria-orientation="vertical"
+        tabIndex={0}
+        onPointerDown={(event) => startColumnResize(event, 1)}
+        onKeyDown={(event) => handleColumnResizerKeyDown(event, 1)}
+      >
+        <span />
+      </div>
 
       <aside className="result-column">
         <div className="result-header">
