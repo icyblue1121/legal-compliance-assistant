@@ -5,6 +5,10 @@ import uuid
 import pytest
 from httpx import AsyncClient
 
+from app.db import AsyncSessionLocal
+from app.models.project import Project
+from app.models.query import Query
+
 
 @pytest.mark.asyncio
 async def test_login_success_and_fail(http: AsyncClient, super_headers):
@@ -185,3 +189,64 @@ async def test_cannot_delete_last_super_admin(
     detail = r.json().get("detail", "")
     # 仅一名超级管理员且尝试删除自己时，优先命中「不可删除当前登录账号」
     assert "不可删除" in detail
+
+
+@pytest.mark.asyncio
+async def test_query_archive_flow_and_permanent_delete(
+    http: AsyncClient, super_headers: dict[str, str]
+):
+    async with AsyncSessionLocal() as db:
+        project = Project(name=f"archive-proj-{uuid.uuid4().hex[:8]}")
+        db.add(project)
+        await db.commit()
+        await db.refresh(project)
+
+        query = Query(
+            project_id=project.id,
+            input_text="待归档审核内容",
+            ai_response={"summary": "ok"},
+            risk_score=20,
+            risk_level="低",
+            keyword_triggered=False,
+            requires_review=False,
+            status="reviewed",
+        )
+        db.add(query)
+        await db.commit()
+        await db.refresh(query)
+        query_id = str(query.id)
+
+    active = await http.get("/api/admin/queries", headers=super_headers)
+    assert active.status_code == 200, active.text
+    assert active.json()["total"] == 1
+
+    archived = await http.put(f"/api/queries/{query_id}/archive")
+    assert archived.status_code == 200, archived.text
+
+    active_after_archive = await http.get("/api/admin/queries", headers=super_headers)
+    assert active_after_archive.status_code == 200
+    assert active_after_archive.json()["total"] == 0
+
+    archived_list = await http.get(
+        "/api/admin/queries",
+        headers=super_headers,
+        params={"archived": True},
+    )
+    assert archived_list.status_code == 200, archived_list.text
+    body = archived_list.json()
+    assert body["total"] == 1
+    assert body["items"][0]["id"] == query_id
+    assert body["items"][0]["is_archived"] is True
+    assert body["items"][0]["archived_at"]
+
+    deleted = await http.delete(f"/api/admin/queries/{query_id}", headers=super_headers)
+    assert deleted.status_code == 200, deleted.text
+    assert deleted.json() == {"ok": True}
+
+    archived_after_delete = await http.get(
+        "/api/admin/queries",
+        headers=super_headers,
+        params={"archived": True},
+    )
+    assert archived_after_delete.status_code == 200
+    assert archived_after_delete.json()["total"] == 0

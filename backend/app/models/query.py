@@ -24,6 +24,8 @@ class Query(Base):
     keyword_triggered: Mapped[bool] = mapped_column(Boolean, default=False)
     triggered_keywords: Mapped[Optional[List[str]]] = mapped_column(ARRAY(Text))
     requires_review: Mapped[bool] = mapped_column(Boolean, default=False)
+    is_archived: Mapped[bool] = mapped_column(Boolean, default=False)
+    archived_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
     human_notes: Mapped[Optional[List[Any]]] = mapped_column(JSONB, default=list)
     status: Mapped[str] = mapped_column(String(20), default="pending")  # pending/reviewed/dismissed
     reviewed_by: Mapped[Optional[str]] = mapped_column(String(100))

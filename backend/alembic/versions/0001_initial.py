@@ -40,6 +40,8 @@ def upgrade():
         sa.Column("keyword_triggered", sa.Boolean, server_default="false"),
         sa.Column("triggered_keywords", postgresql.ARRAY(sa.Text)),
         sa.Column("requires_review", sa.Boolean, server_default="false"),
+        sa.Column("is_archived", sa.Boolean, server_default="false"),
+        sa.Column("archived_at", sa.TIMESTAMP(timezone=True)),
         sa.Column("human_notes", postgresql.JSONB, server_default=sa.text("'[]'::jsonb")),
         sa.Column("status", sa.String(20), server_default="'pending'"),
         sa.Column("reviewed_by", sa.String(100)),
@@ -49,6 +51,7 @@ def upgrade():
     op.create_index("ix_queries_project_id", "queries", ["project_id"])
     op.create_index("ix_queries_created_at", "queries", ["created_at"])
     op.create_index("ix_queries_requires_review", "queries", ["requires_review"])
+    op.create_index("ix_queries_is_archived", "queries", ["is_archived"])
 
     op.create_table(
         "knowledge_files",

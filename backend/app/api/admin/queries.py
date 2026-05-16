@@ -38,6 +38,21 @@ def _safe_attachment_path(query: Query, requested_name: str) -> Optional[Path]:
     return None
 
 
+def _delete_query_attachments(query: Query) -> None:
+    base_root = Path(UPLOAD_DIR).resolve()
+    for fp in query.file_paths or []:
+        try:
+            cand = Path(fp).resolve()
+            cand.relative_to(base_root)
+        except (OSError, ValueError):
+            continue
+        try:
+            if cand.is_file():
+                cand.unlink()
+        except OSError:
+            continue
+
+
 @router.get("/queries/{query_id}/attachments/{filename}")
 async def download_query_attachment(
     query_id: str,
@@ -66,12 +81,13 @@ async def list_queries(
     risk_level: Optional[str] = None,
     status: Optional[str] = None,
     requires_review: Optional[bool] = None,
+    archived: bool = False,
     page: int = 1,
     page_size: int = 20,
     db: AsyncSession = Depends(get_db),
     _=Depends(get_current_admin),
 ):
-    filters = []
+    filters = [Query.is_archived == archived]
     if project_id:
         filters.append(Query.project_id == uuid.UUID(project_id))
     if risk_level:
@@ -86,7 +102,12 @@ async def list_queries(
         count_stmt = count_stmt.where(and_(*filters))
     total = (await db.execute(count_stmt)).scalar_one()
 
-    stmt = select(Query).order_by(Query.created_at.desc())
+    order_by = (
+        (Query.archived_at.desc(), Query.created_at.desc())
+        if archived
+        else (Query.created_at.desc(),)
+    )
+    stmt = select(Query).order_by(*order_by)
     if filters:
         stmt = stmt.where(and_(*filters))
 
@@ -113,6 +134,30 @@ async def get_query(
     if not q:
         raise HTTPException(status_code=404, detail="记录不存在")
     return _serialize_full(q)
+
+
+@router.delete("/queries/{query_id}")
+async def delete_archived_query(
+    query_id: str,
+    db: AsyncSession = Depends(get_db),
+    _=Depends(get_current_admin),
+):
+    try:
+        query_uuid = uuid.UUID(query_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="无效记录 ID") from None
+
+    result = await db.execute(select(Query).where(Query.id == query_uuid))
+    q = result.scalar_one_or_none()
+    if not q:
+        raise HTTPException(status_code=404, detail="记录不存在")
+    if not q.is_archived:
+        raise HTTPException(status_code=400, detail="请先归档会话后再删除")
+
+    _delete_query_attachments(q)
+    await db.delete(q)
+    await db.commit()
+    return {"ok": True}
 
 
 class NoteCreate(BaseModel):
@@ -176,6 +221,8 @@ def _serialize_brief(q: Query) -> dict:
         "triggered_keywords": q.triggered_keywords or [],
         "requires_review": q.requires_review,
         "status": q.status,
+        "is_archived": q.is_archived,
+        "archived_at": q.archived_at.isoformat() if q.archived_at else None,
         "created_at": q.created_at.isoformat(),
     }
 

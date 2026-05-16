@@ -2,6 +2,7 @@
 import os
 import uuid
 import base64
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
@@ -297,3 +298,26 @@ async def submit_query(
         ),
         "warnings": warnings,
     }
+
+
+@router.put("/queries/{query_id}/archive")
+async def archive_query(
+    query_id: str,
+    db: AsyncSession = Depends(get_db),
+):
+    try:
+        query_uuid = uuid.UUID(query_id)
+    except ValueError:
+        raise HTTPException(status_code=400, detail="无效记录 ID") from None
+
+    result = await db.execute(select(Query).where(Query.id == query_uuid))
+    q = result.scalar_one_or_none()
+    if not q:
+        raise HTTPException(status_code=404, detail="记录不存在")
+
+    if not q.is_archived:
+        q.is_archived = True
+        q.archived_at = datetime.now(timezone.utc)
+        await db.commit()
+
+    return {"ok": True, "id": str(q.id)}

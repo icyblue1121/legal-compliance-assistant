@@ -6,9 +6,9 @@ import {
   Form,
   Input,
   List,
+  Popconfirm,
   Select,
   Space,
-  Spin,
   Tag,
   Tooltip,
   Typography,
@@ -20,7 +20,6 @@ import {
   AuditOutlined,
   CheckCircleOutlined,
   ClockCircleOutlined,
-  DeleteOutlined,
   ExclamationCircleOutlined,
   FileSearchOutlined,
   FileTextOutlined,
@@ -332,6 +331,7 @@ export default function QueryPage() {
   const [conversations, setConversations] = useState(() => readStoredConversations())
   const [activeConversationId, setActiveConversationId] = useState(null)
   const submitLock = useRef(false)
+  const activeConversationIdRef = useRef(activeConversationId)
 
   const activeConversation = useMemo(
     () => conversations.find((item) => item.id === activeConversationId) || null,
@@ -343,6 +343,15 @@ export default function QueryPage() {
   )
   const auditStats = useMemo(() => getAuditStats(conversations), [conversations])
   const defaultProjectId = projects[0]?.id
+
+  useEffect(() => {
+    activeConversationIdRef.current = activeConversationId
+  }, [activeConversationId])
+
+  const setActiveConversation = (id) => {
+    activeConversationIdRef.current = id
+    setActiveConversationId(id)
+  }
 
   useEffect(() => {
     setProjectsLoading(true)
@@ -368,7 +377,7 @@ export default function QueryPage() {
   }, [conversations])
 
   const startNewConversation = () => {
-    setActiveConversationId(null)
+    setActiveConversation(null)
     setResult(null)
     setSubmitError(null)
     form.resetFields()
@@ -378,7 +387,7 @@ export default function QueryPage() {
   }
 
   const selectConversation = (conversation) => {
-    setActiveConversationId(conversation.id)
+    setActiveConversation(conversation.id)
     setResult(conversation.result || null)
     setSubmitError(null)
     form.setFieldsValue({
@@ -389,10 +398,19 @@ export default function QueryPage() {
     })
   }
 
-  const deleteConversation = (event, id) => {
-    event.stopPropagation()
-    setConversations((items) => items.filter((item) => item.id !== id))
-    if (activeConversationId === id) startNewConversation()
+  const archiveConversation = async (event, conversation) => {
+    event?.stopPropagation?.()
+    const queryId = conversation.result?.query_id || conversation.query_id
+    try {
+      if (queryId) {
+        await api.put(`/queries/${queryId}/archive`)
+      }
+      setConversations((items) => items.filter((item) => item.id !== conversation.id))
+      if (activeConversationId === conversation.id) startNewConversation()
+      message.success('已归档对话')
+    } catch (e) {
+      message.error(formatRequestError(e))
+    }
   }
 
   const beforeUpload = (file) => {
@@ -449,7 +467,7 @@ export default function QueryPage() {
     setLoading(true)
     setResult(null)
     setSubmitError(null)
-    setActiveConversationId(conversationId)
+    setActiveConversation(conversationId)
 
     try {
       const res = await api.post('/query', fd)
@@ -462,6 +480,7 @@ export default function QueryPage() {
         projectName,
         riskLevel: nextResult.risk_level,
         riskLevelCode: nextResult.risk_level_code,
+        query_id: nextResult.query_id,
         result: nextResult,
         input: {
           text: textValue,
@@ -472,16 +491,20 @@ export default function QueryPage() {
         updatedAt: new Date().toISOString(),
       }
 
-      setResult(nextResult)
       setConversations((items) => {
         const withoutCurrent = items.filter((item) => item.id !== conversationId)
         return [nextConversation, ...withoutCurrent].slice(0, 30)
       })
-      form.setFieldsValue({ text: '', url: '', files: [] })
+      if (activeConversationIdRef.current === conversationId) {
+        setResult(nextResult)
+        form.setFieldsValue({ text: '', url: '', files: [] })
+      }
       message.success('审核完成')
     } catch (e) {
       const msgText = formatRequestError(e)
-      setSubmitError(msgText)
+      if (activeConversationIdRef.current === conversationId) {
+        setSubmitError(msgText)
+      }
       message.error(msgText)
     } finally {
       setLoading(false)
@@ -550,14 +573,23 @@ export default function QueryPage() {
                       <div className="conversation-item-head">
                         <FileTextOutlined />
                         <Text ellipsis>{conversation.title}</Text>
-                        <Tooltip title="删除历史">
-                          <Button
-                            type="text"
-                            size="small"
-                            icon={<DeleteOutlined />}
-                            onClick={(event) => deleteConversation(event, conversation.id)}
-                          />
-                        </Tooltip>
+                        <Popconfirm
+                          title="归档这条对话？"
+                          description="归档后可在后台管理的已归档对话中查看。"
+                          okText="归档"
+                          cancelText="取消"
+                          placement="right"
+                          onConfirm={(event) => archiveConversation(event, conversation)}
+                        >
+                          <Tooltip title="归档对话">
+                            <Button
+                              type="text"
+                              size="small"
+                              icon={<InboxOutlined />}
+                              onClick={(event) => event.stopPropagation()}
+                            />
+                          </Tooltip>
+                        </Popconfirm>
                       </div>
                       <div className="conversation-preview">{conversation.preview}</div>
                       <div className="conversation-meta">
@@ -601,85 +633,93 @@ export default function QueryPage() {
           />
         )}
 
-        <Spin spinning={loading} tip="正在审核材料...">
-          <Form form={form} layout="vertical" onFinish={onFinish} className="submit-form">
-            <div className="submit-scroll-area">
-              <Form.Item name="project_id" label="项目" rules={[{ required: true, message: '请选择项目' }]}>
-                <Select
-                  placeholder="选择项目"
-                  loading={projectsLoading}
-                  disabled={projectsLoading || loading}
-                  options={projects.map((p) => ({ label: p.name, value: p.id }))}
-                  showSearch
-                  optionFilterProp="label"
-                />
-              </Form.Item>
+        <Form form={form} layout="vertical" onFinish={onFinish} className="submit-form">
+          {loading && (
+            <Alert
+              className="submit-progress-alert"
+              type="info"
+              showIcon
+              message="正在审核当前材料"
+              description="提交内容已锁定，仍可切换左侧历史记录查看其他审核结果。"
+            />
+          )}
 
-              <Form.Item name="text" label="待审核文本">
-                <Input.TextArea
-                  rows={6}
-                  placeholder="粘贴广告文案、活动规则、合同条款等"
-                  disabled={loading}
-                  showCount
-                  maxLength={6000}
-                />
-              </Form.Item>
+          <div className="submit-scroll-area">
+            <Form.Item name="project_id" label="项目" rules={[{ required: true, message: '请选择项目' }]}>
+              <Select
+                placeholder="选择项目"
+                loading={projectsLoading}
+                disabled={projectsLoading || loading}
+                options={projects.map((p) => ({ label: p.name, value: p.id }))}
+                showSearch
+                optionFilterProp="label"
+              />
+            </Form.Item>
 
-              <Form.Item
-                name="url"
-                label="网页地址"
-                rules={[{ type: 'url', message: '请输入有效的网址（以 http:// 或 https:// 开头）' }]}
+            <Form.Item name="text" label="待审核文本">
+              <Input.TextArea
+                rows={6}
+                placeholder="粘贴广告文案、活动规则、合同条款等"
+                disabled={loading}
+                showCount
+                maxLength={6000}
+              />
+            </Form.Item>
+
+            <Form.Item
+              name="url"
+              label="网页地址"
+              rules={[{ type: 'url', message: '请输入有效的网址（以 http:// 或 https:// 开头）' }]}
+            >
+              <Input allowClear prefix={<LinkOutlined />} placeholder="https://example.com/page" disabled={loading} />
+            </Form.Item>
+
+            <Form.Item
+              name="files"
+              label="附件"
+              valuePropName="fileList"
+              getValueFromEvent={(e) => e?.fileList ?? []}
+            >
+              <Dragger
+                multiple
+                beforeUpload={beforeUpload}
+                maxCount={5}
+                disabled={loading}
+                className="material-uploader"
               >
-                <Input allowClear prefix={<LinkOutlined />} placeholder="https://example.com/page" disabled={loading} />
-              </Form.Item>
+                <p className="ant-upload-drag-icon">
+                  <InboxOutlined />
+                </p>
+                <p className="ant-upload-text">拖拽文件到此处，或点击上传</p>
+                <p className="ant-upload-hint">支持 PDF / Word / Excel / 图片，单个文件不超过 10M</p>
+              </Dragger>
+            </Form.Item>
 
-              <Form.Item
-                name="files"
-                label="附件"
-                valuePropName="fileList"
-                getValueFromEvent={(e) => e?.fileList ?? []}
-              >
-                <Dragger
-                  multiple
-                  beforeUpload={beforeUpload}
-                  maxCount={5}
-                  disabled={loading}
-                  className="material-uploader"
-                >
-                  <p className="ant-upload-drag-icon">
-                    <InboxOutlined />
-                  </p>
-                  <p className="ant-upload-text">拖拽文件到此处，或点击上传</p>
-                  <p className="ant-upload-hint">支持 PDF / Word / Excel / 图片，单个文件不超过 10M</p>
-                </Dragger>
-              </Form.Item>
-
-              <div className="attachment-summary">
-                <div className="attachment-summary-head">
-                  <span>已选附件</span>
-                  <Tag>{watchedFiles.length}</Tag>
-                </div>
-                {watchedFiles.length > 0 ? (
-                  watchedFiles.map((file) => (
-                    <div className="attachment-row" key={file.uid || file.name}>
-                      <FileTextOutlined />
-                      <Text ellipsis>{file.name}</Text>
-                      <small>{(((file.originFileObj || file).size || 0) / 1024 / 1024).toFixed(2)}M</small>
-                    </div>
-                  ))
-                ) : (
-                  <Text type="secondary">暂无附件</Text>
-                )}
+            <div className="attachment-summary">
+              <div className="attachment-summary-head">
+                <span>已选附件</span>
+                <Tag>{watchedFiles.length}</Tag>
               </div>
+              {watchedFiles.length > 0 ? (
+                watchedFiles.map((file) => (
+                  <div className="attachment-row" key={file.uid || file.name}>
+                    <FileTextOutlined />
+                    <Text ellipsis>{file.name}</Text>
+                    <small>{(((file.originFileObj || file).size || 0) / 1024 / 1024).toFixed(2)}M</small>
+                  </div>
+                ))
+              ) : (
+                <Text type="secondary">暂无附件</Text>
+              )}
             </div>
+          </div>
 
-            <div className="submit-action-bar">
-              <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={loading} disabled={loading} block size="large">
-                开始审核
-              </Button>
-            </div>
-          </Form>
-        </Spin>
+          <div className="submit-action-bar">
+            <Button type="primary" htmlType="submit" icon={<SendOutlined />} loading={loading} disabled={loading} block size="large">
+              开始审核
+            </Button>
+          </div>
+        </Form>
       </main>
 
       <aside className="result-column">
