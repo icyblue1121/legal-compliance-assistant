@@ -16,9 +16,15 @@ import {
   message,
 } from 'antd'
 import {
+  AuditOutlined,
   AppstoreOutlined,
+  CheckCircleOutlined,
+  ClockCircleOutlined,
   DeleteOutlined,
+  ExclamationCircleOutlined,
+  FileSearchOutlined,
   FileTextOutlined,
+  FolderOpenOutlined,
   HistoryOutlined,
   LinkOutlined,
   MessageOutlined,
@@ -100,6 +106,19 @@ function getRiskColor(result) {
   return 'default'
 }
 
+function getRiskTone(result) {
+  if (!result) return 'pending'
+  if (isHighRisk(result)) return 'high'
+  if (result.risk_level === '中' || String(result.risk_level_code || '').toUpperCase() === 'MEDIUM') return 'medium'
+  if (result.risk_level || result.risk_level_code) return 'low'
+  return 'pending'
+}
+
+function getRiskLabel(result) {
+  if (!result) return '待审核'
+  return result.risk_level || result.risk_level_code || '已完成'
+}
+
 function getFileNames(fileList) {
   return fileList.map((f) => f.name).filter(Boolean)
 }
@@ -109,6 +128,44 @@ function buildInputSummary({ textValue, urlValue, fileNames }) {
   if (urlValue) return compactText(urlValue, '网页审核')
   if (fileNames.length > 0) return compactText(fileNames.join('、'), '附件审核')
   return '新合规审核'
+}
+
+function groupConversationsByDate(conversations) {
+  const today = new Date()
+  const yesterday = new Date()
+  yesterday.setDate(today.getDate() - 1)
+
+  const keyForDate = (value) => {
+    const date = value ? new Date(value) : null
+    if (!date || Number.isNaN(date.getTime())) return '更早'
+    const sameDay = (a, b) =>
+      a.getFullYear() === b.getFullYear() &&
+      a.getMonth() === b.getMonth() &&
+      a.getDate() === b.getDate()
+    if (sameDay(date, today)) return '今天'
+    if (sameDay(date, yesterday)) return '昨天'
+    return new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit' }).format(date)
+  }
+
+  return conversations.reduce((groups, item) => {
+    const key = keyForDate(item.updatedAt || item.createdAt)
+    if (!groups[key]) groups[key] = []
+    groups[key].push(item)
+    return groups
+  }, {})
+}
+
+function getAuditStats(conversations) {
+  return conversations.reduce(
+    (stats, item) => {
+      if (!item.result) return stats
+      stats.total += 1
+      if (isHighRisk(item.result)) stats.high += 1
+      if (item.result.requires_review) stats.review += 1
+      return stats
+    },
+    { total: 0, high: 0, review: 0 },
+  )
 }
 
 function ResultSections({ result }) {
@@ -141,9 +198,42 @@ function ResultSections({ result }) {
 
   const showKeywordSection =
     Array.isArray(result?.triggered_keywords) && result.triggered_keywords.length > 0
+  const violations = Array.isArray(result.violations) ? result.violations : []
+  const suggestions = Array.isArray(result.suggestions) ? result.suggestions : []
+  const sources = Array.isArray(result.rag_sources) ? result.rag_sources : []
+  const riskTone = getRiskTone(result)
 
   return (
     <div className="result-stack">
+      <section className={`result-hero risk-${riskTone}`}>
+        <div>
+          <div className="eyebrow">审核结论</div>
+          <div className="risk-title">{getRiskLabel(result)}</div>
+          <Text type="secondary">
+            {result.summary || '审核已完成，建议结合右侧条款和修改建议进行人工复核。'}
+          </Text>
+        </div>
+        <div className="risk-score">
+          <span>{result.risk_score ?? '-'}</span>
+          <small>风险评分</small>
+        </div>
+      </section>
+
+      <div className="result-metrics">
+        <div className="metric-card">
+          <span>{hitClauses.length}</span>
+          <small>依据条款</small>
+        </div>
+        <div className="metric-card">
+          <span>{violations.length}</span>
+          <small>违规点</small>
+        </div>
+        <div className="metric-card">
+          <span>{suggestions.length}</span>
+          <small>整改建议</small>
+        </div>
+      </div>
+
       {high && (
         <Alert
           type="error"
@@ -171,30 +261,35 @@ function ResultSections({ result }) {
 
       <section className="result-section">
         <div className="section-heading">
-          <span>审核结论</span>
+          <span>
+            <AuditOutlined /> 审核记录
+          </span>
           {result.risk_level != null && <Tag color={getRiskColor(result)}>{result.risk_level}</Tag>}
         </div>
-        <Space wrap>
-          <Text>记录 ID：</Text>
-          <Text code>{result.query_id}</Text>
+        <div className="result-tags">
+          {result.query_id && <Text code>{result.query_id}</Text>}
           {result.risk_level_code && <Tag color={getRiskColor(result)}>{String(result.risk_level_code)}</Tag>}
-          {result.risk_score != null && <Tag>评分 {result.risk_score}</Tag>}
           {result.keyword_triggered && <Tag color="orange">关键词命中</Tag>}
           {result.requires_review && <Tag color="purple">需人工复核</Tag>}
-        </Space>
+        </div>
       </section>
-
-      {result.summary && (
-        <section className="result-section">
-          <div className="section-heading">摘要</div>
-          <Paragraph>{result.summary}</Paragraph>
-        </section>
-      )}
 
       {hitClauses.length > 0 && (
         <section className="result-section">
-          <div className="section-heading">命中条款 / 依据</div>
-          <List size="small" dataSource={hitClauses} renderItem={(item) => <List.Item>{item}</List.Item>} />
+          <div className="section-heading">
+            <span>
+              <FileSearchOutlined /> 依据条款
+            </span>
+          </div>
+          <List
+            size="small"
+            dataSource={hitClauses}
+            renderItem={(item) => (
+              <List.Item>
+                <Text>{item}</Text>
+              </List.Item>
+            )}
+          />
         </section>
       )}
 
@@ -211,12 +306,16 @@ function ResultSections({ result }) {
         </section>
       )}
 
-      {Array.isArray(result.violations) && result.violations.length > 0 && (
+      {violations.length > 0 && (
         <section className="result-section">
-          <div className="section-heading">违规点</div>
+          <div className="section-heading">
+            <span>
+              <ExclamationCircleOutlined /> 违规点
+            </span>
+          </div>
           <List
             size="small"
-            dataSource={result.violations}
+            dataSource={violations}
             renderItem={(item) => (
               <List.Item>
                 <div>
@@ -232,17 +331,25 @@ function ResultSections({ result }) {
         </section>
       )}
 
-      {Array.isArray(result.suggestions) && result.suggestions.length > 0 && (
+      {suggestions.length > 0 && (
         <section className="result-section">
-          <div className="section-heading">修改建议</div>
-          <List size="small" dataSource={result.suggestions} renderItem={(t) => <List.Item>{t}</List.Item>} />
+          <div className="section-heading">
+            <span>
+              <CheckCircleOutlined /> 整改建议
+            </span>
+          </div>
+          <List size="small" dataSource={suggestions} renderItem={(t) => <List.Item>{t}</List.Item>} />
         </section>
       )}
 
-      {Array.isArray(result.rag_sources) && result.rag_sources.length > 0 && (
+      {sources.length > 0 && (
         <section className="result-section">
-          <div className="section-heading">知识库参考</div>
-          <List size="small" dataSource={result.rag_sources} renderItem={(t) => <List.Item>{t}</List.Item>} />
+          <div className="section-heading">
+            <span>
+              <FolderOpenOutlined /> 知识库参考
+            </span>
+          </div>
+          <List size="small" dataSource={sources} renderItem={(t) => <List.Item>{t}</List.Item>} />
         </section>
       )}
     </div>
@@ -265,6 +372,15 @@ export default function QueryPage() {
     () => conversations.find((item) => item.id === activeConversationId) || null,
     [activeConversationId, conversations],
   )
+  const auditRecords = useMemo(
+    () => conversations.filter((item) => item.result),
+    [conversations],
+  )
+  const groupedConversations = useMemo(
+    () => groupConversationsByDate(conversations),
+    [conversations],
+  )
+  const auditStats = useMemo(() => getAuditStats(conversations), [conversations])
 
   useEffect(() => {
     setProjectsLoading(true)
@@ -404,6 +520,7 @@ export default function QueryPage() {
     activeConversation?.projectName ||
     projects.find((item) => item.id === watchedProjectId)?.name ||
     '选择项目后开始审核'
+  const activeRiskTone = getRiskTone(result)
 
   return (
     <div className="query-workspace">
@@ -418,52 +535,106 @@ export default function QueryPage() {
           </div>
         </div>
 
+        <div className="sidebar-stats">
+          <div>
+            <span>{auditStats.total}</span>
+            <small>历史审核</small>
+          </div>
+          <div>
+            <span>{auditStats.high}</span>
+            <small>高风险</small>
+          </div>
+          <div>
+            <span>{auditStats.review}</span>
+            <small>待复核</small>
+          </div>
+        </div>
+
         <Button type="primary" icon={<PlusOutlined />} block size="large" onClick={startNewConversation}>
           新对话
         </Button>
 
-        <div className="sidebar-heading">
-          <span>
-            <HistoryOutlined /> 历史对话
-          </span>
-          <Tag>{conversations.length}</Tag>
+        <div className="sidebar-section">
+          <div className="sidebar-heading">
+            <span>
+              <HistoryOutlined /> 对话历史
+            </span>
+            <Tag>{conversations.length}</Tag>
+          </div>
+
+          <div className="conversation-list">
+            {conversations.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无历史对话" />
+            ) : (
+              Object.entries(groupedConversations).map(([dateLabel, items]) => (
+                <div className="history-group" key={dateLabel}>
+                  <div className="history-group-title">{dateLabel}</div>
+                  {items.map((conversation) => (
+                    <div
+                      key={conversation.id}
+                      className={`conversation-item ${conversation.id === activeConversationId ? 'active' : ''}`}
+                      role="button"
+                      tabIndex={0}
+                      onClick={() => selectConversation(conversation)}
+                      onKeyDown={(event) => {
+                        if (event.key === 'Enter') selectConversation(conversation)
+                      }}
+                    >
+                      <div className="conversation-item-head">
+                        <MessageOutlined />
+                        <Text ellipsis>{conversation.title}</Text>
+                        <Tooltip title="删除历史">
+                          <Button
+                            type="text"
+                            size="small"
+                            icon={<DeleteOutlined />}
+                            onClick={(event) => deleteConversation(event, conversation.id)}
+                          />
+                        </Tooltip>
+                      </div>
+                      <div className="conversation-preview">{conversation.preview}</div>
+                      <div className="conversation-meta">
+                        <span>{conversation.projectName}</span>
+                        <span>{formatConversationTime(conversation.updatedAt)}</span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              ))
+            )}
+          </div>
         </div>
 
-        <div className="conversation-list">
-          {conversations.length === 0 ? (
-            <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无历史对话" />
-          ) : (
-            conversations.map((conversation) => (
-              <div
-                key={conversation.id}
-                className={`conversation-item ${conversation.id === activeConversationId ? 'active' : ''}`}
-                role="button"
-                tabIndex={0}
-                onClick={() => selectConversation(conversation)}
-                onKeyDown={(event) => {
-                  if (event.key === 'Enter') selectConversation(conversation)
-                }}
-              >
-                <div className="conversation-item-head">
-                  <MessageOutlined />
-                  <Text ellipsis>{conversation.title}</Text>
-                  <Tooltip title="删除历史">
-                    <Button
-                      type="text"
-                      size="small"
-                      icon={<DeleteOutlined />}
-                      onClick={(event) => deleteConversation(event, conversation.id)}
-                    />
-                  </Tooltip>
-                </div>
-                <div className="conversation-preview">{conversation.preview}</div>
-                <div className="conversation-meta">
-                  <span>{conversation.projectName}</span>
-                  <span>{formatConversationTime(conversation.updatedAt)}</span>
-                </div>
-              </div>
-            ))
-          )}
+        <div className="sidebar-section audit-history">
+          <div className="sidebar-heading">
+            <span>
+              <AuditOutlined /> 历史审核记录
+            </span>
+            <Tag>{auditRecords.length}</Tag>
+          </div>
+          <div className="audit-record-list">
+            {auditRecords.length === 0 ? (
+              <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} description="暂无审核记录" />
+            ) : (
+              auditRecords.slice(0, 8).map((record) => (
+                <button
+                  key={record.id}
+                  type="button"
+                  className={`audit-record-item risk-${getRiskTone(record.result)} ${
+                    record.id === activeConversationId ? 'active' : ''
+                  }`}
+                  onClick={() => selectConversation(record)}
+                >
+                  <span className="audit-record-dot" />
+                  <span className="audit-record-main">
+                    <Text ellipsis>{record.title}</Text>
+                    <small>{record.projectName}</small>
+                  </span>
+                  <Tag color={getRiskColor(record.result)}>{getRiskLabel(record.result)}</Tag>
+                </button>
+              ))
+            )}
+          </div>
         </div>
 
         <a className="admin-entry" href="/admin">
@@ -475,16 +646,42 @@ export default function QueryPage() {
       <main className="chat-column">
         <header className="chat-header">
           <div>
+            <div className="eyebrow">Legal Review Workspace</div>
             <Title level={2}>合规审核工作台</Title>
             <Paragraph type="secondary">
-              像桌面端 AI 助手一样整理审核输入、对话上下文和结论依据。
+              对话、上下文、审核结论与历史记录集中在同一个审阅桌面。
             </Paragraph>
           </div>
           <div className="header-status">
             <Tag color="processing">前台免登录</Tag>
             <Tag>{selectedProjectName}</Tag>
+            <Tag color={getRiskColor(result)}>{getRiskLabel(result)}</Tag>
           </div>
         </header>
+
+        <section className="context-strip" aria-label="当前审核概览">
+          <div className="context-card">
+            <MessageOutlined />
+            <div>
+              <span>{activeConversation?.messages?.length || 0}</span>
+              <small>当前对话消息</small>
+            </div>
+          </div>
+          <div className={`context-card risk-${activeRiskTone}`}>
+            <SafetyCertificateOutlined />
+            <div>
+              <span>{getRiskLabel(result)}</span>
+              <small>当前风险等级</small>
+            </div>
+          </div>
+          <div className="context-card">
+            <ClockCircleOutlined />
+            <div>
+              <span>{activeConversation ? formatConversationTime(activeConversation.updatedAt) : '-'}</span>
+              <small>最近更新时间</small>
+            </div>
+          </div>
+        </section>
 
         {submitError && (
           <Alert
@@ -587,7 +784,7 @@ export default function QueryPage() {
             </Form.Item>
           </div>
           <Form.Item name="text" label="待审核文本">
-            <Input.TextArea rows={4} placeholder="粘贴广告文案、活动规则、合同条款等" disabled={loading} />
+            <Input.TextArea rows={3} placeholder="粘贴广告文案、活动规则、合同条款等" disabled={loading} />
           </Form.Item>
           <div className="composer-actions">
             <Form.Item
