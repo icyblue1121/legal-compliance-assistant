@@ -77,7 +77,7 @@ python3 scripts/preflight.py --skip-frontend-build      # 仅跳过 vite build
 3. **管理员初始化**：首次启动运行 `python -m app.core.init_db`（已包含在镜像 CMD），仅当库中无管理员时根据 `ADMIN_*` 创建超级管理员；之后应在后台修改默认密码。
 4. **附件安全**：上传文件仅存服务器路径，下载走鉴权 API（路径限制在 `UPLOAD_DIR` 下）。部署时勿将上传目录以静态文件 URL 直接对外暴露。
 5. **LLM / Embedding 连通性**：在后台配置 API Key 与模型后，调用 `GET /api/health`，确认 `llm`、`embedding` 为 `ok` 或为预期的 `not_configured`（未配置时审核会失败或降级，依实现而定）。
-6. **网页视觉审核**：网页审核会从 HTML 中筛选多张主视觉、宣传海报、Banner、轮播图或图像化文字候选送入 Vision；如需补充浏览器渲染后的页面上下文，可设置 `WEBPAGE_SCREENSHOT_AUDIT=true`，系统会发送首屏和若干页面切片截图。
+6. **网页视觉审核**：网页审核会从 HTML 中筛选多张主视觉、宣传海报、Banner、轮播图或图像化文字候选送入 Vision；如需补充浏览器渲染后的页面上下文，先用 `INSTALL_PLAYWRIGHT=true` 构建后端镜像，再设置 `WEBPAGE_SCREENSHOT_AUDIT=true`，系统会发送首屏和若干页面切片截图。
 7. **CI 通过条件**：与 `.github/workflows/ci.yml` 一致 — 后端需 `TEST_DATABASE_URL` + `SECRET_KEY` 且 `pytest` 全绿；前端需 `npm ci`、`npm run test`、`npm run build` 成功。
 
 PRD 与实现对照见 [docs/PRD-CHECKLIST.md](docs/PRD-CHECKLIST.md)。
@@ -94,7 +94,7 @@ PRD 与实现对照见 [docs/PRD-CHECKLIST.md](docs/PRD-CHECKLIST.md)。
 | 备份 | Compose 将 `./backup` 挂载到数据库容器，**不自动执行**每日 `pg_dump`；需自行 cron 或运维流程。 |
 | 日志 | 结构化 JSON 日志与 30 天保留策略见 PRD，当前实现以常规应用日志为主，生产请叠加采集与轮转策略。 |
 | 多图视觉审核 | 上传图片、网页抓取到的多张主视觉/轮播/海报图片，以及可选网页截图切片会一起进入多模态审核；若模型不支持 Vision，会降级为纯文本审核并在记录中标明图片未被视觉读取。 |
-| 网页截图 | 截图审核依赖 Playwright/Chromium，默认关闭；开启后会增加审核耗时、模型 token 成本和后端运行依赖。 |
+| 网页截图 | 截图审核依赖 Playwright/Chromium，默认关闭且默认镜像不安装浏览器；开启前需用 `INSTALL_PLAYWRIGHT=true` 构建后端镜像，开启后会增加审核耗时、模型 token 成本和后端运行依赖。 |
 
 ---
 

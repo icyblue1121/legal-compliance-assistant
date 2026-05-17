@@ -12,7 +12,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 COPY requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
-RUN python -m playwright install --with-deps chromium
+
+ARG INSTALL_PLAYWRIGHT=false
+COPY requirements-screenshot.txt ./
+RUN if [ "$INSTALL_PLAYWRIGHT" = "true" ]; then \
+        pip install --timeout 1000 --retries 10 --progress-bar off -r requirements-screenshot.txt && \
+        python -m playwright install --with-deps chromium; \
+    fi
 
 COPY . .
 
