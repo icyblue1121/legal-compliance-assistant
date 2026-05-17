@@ -1,16 +1,20 @@
 """Optional browser-rendered screenshot evidence for webpage audits."""
 from __future__ import annotations
 
+import logging
 import os
 from dataclasses import dataclass
+from typing import Optional
 
 from app.services import webpage
 
+logger = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT_SECONDS = 12
 DEFAULT_VIEWPORT_WIDTH = 1365
 DEFAULT_VIEWPORT_HEIGHT = 768
 DEFAULT_MAX_SLICES = 3
+MAX_SCREENSHOTS_PER_AUDIT = 10
 
 
 @dataclass(frozen=True)
@@ -22,6 +26,9 @@ class WebpageScreenshot:
     label: str
     width: int
     height: int
+    section_name: Optional[str] = None
+    risk_level: Optional[str] = None
+    risk_score: Optional[int] = None
 
 
 def screenshot_audit_enabled() -> bool:
@@ -55,8 +62,179 @@ def _screenshot_offsets(page_height: int, viewport_height: int, max_slices: int)
     return offsets
 
 
+async def _capture_section_screenshots(
+    page,
+    section_name: str,
+    section_top: int,
+    section_height: int,
+    slice_count: int,
+    viewport_width: int,
+    viewport_height: int,
+    risk_level: str,
+    risk_score: int,
+) -> list[WebpageScreenshot]:
+    """Capture screenshots for a specific section."""
+    from app.services import webpage_sections
+
+    screenshots = []
+    offsets = webpage_sections.calculate_screenshot_offsets(section_height, viewport_height, slice_count)
+
+    for index, offset in enumerate(offsets, start=1):
+        scroll_position = section_top + offset
+        await page.evaluate("(y) => window.scrollTo(0, y)", scroll_position)
+        await page.wait_for_timeout(150)
+        content = await page.screenshot(type="png", full_page=False)
+
+        label = f"{section_name}截图" if index == 1 else f"{section_name}截图-{index}"
+        screenshots.append(
+            WebpageScreenshot(
+                url=page.url,
+                media_type="image/png",
+                content=content,
+                reason=f"栏目截图，浏览器渲染视口 {viewport_width}x{viewport_height}，滚动位置 {scroll_position}px",
+                label=label,
+                width=viewport_width,
+                height=viewport_height,
+                section_name=section_name,
+                risk_level=risk_level,
+                risk_score=risk_score,
+            )
+        )
+    return screenshots
+
+
+async def _section_aware_screenshot_strategy(
+    page, navigation_url: str, viewport_width: int, viewport_height: int
+) -> list[WebpageScreenshot]:
+    """Capture screenshots using section-aware strategy."""
+    from app.services import webpage_sections
+
+    screenshots: list[WebpageScreenshot] = []
+
+    try:
+        # Detect sections
+        sections = await webpage_sections.detect_page_sections(page)
+        if not sections:
+            logger.debug("No sections detected, falling back to legacy strategy")
+            return await _legacy_screenshot_strategy(page, navigation_url, viewport_width, viewport_height)
+
+        # Load risk keywords
+        risk_keywords = webpage_sections.load_risk_keywords()
+
+        # Score each section and plan screenshots
+        section_plans = []
+        for section in sections:
+            # Get section text content for risk scoring
+            section_text = ""
+            try:
+                element = await page.query_selector(section.selector)
+                if element:
+                    section_text = (await element.text_content() or "").strip()[:1000]
+            except Exception as e:
+                logger.debug(f"Failed to get text for section {section.name}: {e}")
+
+            # Score risk
+            risk = webpage_sections.score_section_risk(section.name, section_text, risk_keywords)
+
+            # Calculate slice count
+            slice_count = webpage_sections.calculate_section_slice_count(
+                section.height, viewport_height, risk.risk_level
+            )
+
+            section_plans.append(
+                {
+                    "section": section,
+                    "risk": risk,
+                    "slice_count": slice_count,
+                }
+            )
+
+        # Limit total screenshots
+        total_slices = sum(plan["slice_count"] for plan in section_plans)
+        max_total = min(len(section_plans), MAX_SCREENSHOTS_PER_AUDIT)
+
+        if total_slices > max_total:
+            logger.debug(f"Total slices {total_slices} > max {max_total}, capping...")
+            # Prioritize HIGH risk sections
+            section_plans.sort(
+                key=lambda x: (
+                    x["risk"].risk_level == "HIGH",
+                    x["risk"].risk_score,
+                ),
+                reverse=True,
+            )
+            accumulated = 0
+            for plan in section_plans:
+                if accumulated >= max_total:
+                    plan["slice_count"] = 0
+                else:
+                    plan["slice_count"] = min(plan["slice_count"], max_total - accumulated)
+                    accumulated += plan["slice_count"]
+
+        # Capture screenshots for each section
+        for plan in section_plans:
+            if plan["slice_count"] <= 0:
+                continue
+
+            try:
+                section_screenshots = await _capture_section_screenshots(
+                    page,
+                    plan["section"].name,
+                    plan["section"].top,
+                    plan["section"].height,
+                    plan["slice_count"],
+                    viewport_width,
+                    viewport_height,
+                    plan["risk"].risk_level,
+                    plan["risk"].risk_score,
+                )
+                screenshots.extend(section_screenshots)
+            except Exception as e:
+                logger.warning(f"Failed to capture screenshots for section {plan['section'].name}: {e}")
+                continue
+
+        return screenshots if screenshots else await _legacy_screenshot_strategy(
+            page, navigation_url, viewport_width, viewport_height
+        )
+
+    except Exception as e:
+        logger.warning(f"Section-aware strategy failed: {e}, falling back to legacy")
+        return await _legacy_screenshot_strategy(page, navigation_url, viewport_width, viewport_height)
+
+
+async def _legacy_screenshot_strategy(
+    page, navigation_url: str, viewport_width: int, viewport_height: int, max_slices: int = DEFAULT_MAX_SLICES
+) -> list[WebpageScreenshot]:
+    """Legacy screenshot strategy with uniform slices."""
+    screenshots: list[WebpageScreenshot] = []
+
+    page_height = await page.evaluate(
+        "() => Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, "
+        "document.body.offsetHeight, document.documentElement.offsetHeight, "
+        "document.body.clientHeight, document.documentElement.clientHeight)"
+    )
+    offsets = _screenshot_offsets(int(page_height or viewport_height), viewport_height, max_slices)
+    for index, offset in enumerate(offsets, start=1):
+        await page.evaluate("(y) => window.scrollTo(0, y)", offset)
+        await page.wait_for_timeout(150)
+        content = await page.screenshot(type="png", full_page=False)
+        label = "首屏截图" if index == 1 else f"页面截图切片{index}"
+        screenshots.append(
+            WebpageScreenshot(
+                url=navigation_url,
+                media_type="image/png",
+                content=content,
+                reason=f"{label}，浏览器渲染后视口 {viewport_width}x{viewport_height}，滚动位置 {offset}px",
+                label=label,
+                width=viewport_width,
+                height=viewport_height,
+            )
+        )
+    return screenshots
+
+
 async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
-    """Render a public webpage and capture viewport-sized PNG evidence slices."""
+    """Render a public webpage and capture viewport-sized PNG evidence slices using section-aware strategy."""
     navigation_url = await webpage._ensure_public_url(raw_url)
     timeout_ms = _env_int(
         "WEBPAGE_SCREENSHOT_TIMEOUT_SECONDS",
@@ -76,7 +254,6 @@ async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
         minimum=480,
         maximum=1600,
     )
-    max_slices = _env_int("WEBPAGE_SCREENSHOT_MAX_SLICES", DEFAULT_MAX_SLICES, minimum=1, maximum=5)
 
     try:
         from playwright.async_api import TimeoutError as PlaywrightTimeoutError
@@ -84,7 +261,6 @@ async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
     except ImportError as exc:
         raise RuntimeError("Playwright 未安装，无法生成网页截图证据") from exc
 
-    screenshots: list[WebpageScreenshot] = []
     async with async_playwright() as p:
         browser = await p.chromium.launch(args=["--no-sandbox", "--disable-dev-shm-usage"])
         try:
@@ -98,28 +274,6 @@ async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
             except PlaywrightTimeoutError:
                 pass
 
-            page_height = await page.evaluate(
-                "() => Math.max(document.body.scrollHeight, document.documentElement.scrollHeight, "
-                "document.body.offsetHeight, document.documentElement.offsetHeight, "
-                "document.body.clientHeight, document.documentElement.clientHeight)"
-            )
-            offsets = _screenshot_offsets(int(page_height or viewport_height), viewport_height, max_slices)
-            for index, offset in enumerate(offsets, start=1):
-                await page.evaluate("(y) => window.scrollTo(0, y)", offset)
-                await page.wait_for_timeout(150)
-                content = await page.screenshot(type="png", full_page=False)
-                label = "首屏截图" if index == 1 else f"页面截图切片{index}"
-                screenshots.append(
-                    WebpageScreenshot(
-                        url=navigation_url,
-                        media_type="image/png",
-                        content=content,
-                        reason=f"{label}，浏览器渲染后视口 {viewport_width}x{viewport_height}，滚动位置 {offset}px",
-                        label=label,
-                        width=viewport_width,
-                        height=viewport_height,
-                    )
-                )
+            return await _section_aware_screenshot_strategy(page, navigation_url, viewport_width, viewport_height)
         finally:
             await browser.close()
-    return screenshots

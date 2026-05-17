@@ -222,29 +222,45 @@ async def submit_query(
                 webpage_visual_evidence_count += len(screenshot_images)
                 screenshot_lines = ["【网页截图证据】"]
                 for index, screenshot in enumerate(screenshot_images, start=1):
-                    screenshot_lines.append(f"- 截图{index}: {screenshot.reason}")
+                    # Build description with section info if available
+                    desc = f"- 截图{index}: {screenshot.reason}"
+                    if screenshot.section_name:
+                        desc += f" | 栏目: {screenshot.section_name}"
+                        if screenshot.risk_level:
+                            desc += f" (风险等级: {screenshot.risk_level})"
+                    screenshot_lines.append(desc)
+
                     image_inputs.append(
                         {
                             "base64": base64.b64encode(screenshot.content).decode(),
                             "media_type": screenshot.media_type,
                         }
                     )
-                    image_reviews.append(
-                        {
-                            "source": "webpage",
-                            "evidence_type": "screenshot",
-                            "index": index,
-                            "label": screenshot.label,
-                            "url": screenshot.url,
-                            "media_type": screenshot.media_type,
-                            "width": screenshot.width,
-                            "height": screenshot.height,
-                            "reason": screenshot.reason,
-                            "selected_for_review": True,
-                            "review_status": "selected",
-                            "note": "已作为本次 AI 视觉审核截图证据",
-                        }
-                    )
+
+                    # Build review record with section metadata
+                    review_record = {
+                        "source": "webpage",
+                        "evidence_type": "screenshot",
+                        "index": index,
+                        "label": screenshot.label,
+                        "url": screenshot.url,
+                        "media_type": screenshot.media_type,
+                        "width": screenshot.width,
+                        "height": screenshot.height,
+                        "reason": screenshot.reason,
+                        "selected_for_review": True,
+                        "review_status": "selected",
+                        "note": "已作为本次 AI 视觉审核截图证据",
+                    }
+                    # Add section metadata if available
+                    if screenshot.section_name:
+                        review_record["section_name"] = screenshot.section_name
+                    if screenshot.risk_level:
+                        review_record["risk_level"] = screenshot.risk_level
+                    if screenshot.risk_score is not None:
+                        review_record["risk_score"] = screenshot.risk_score
+
+                    image_reviews.append(review_record)
                 screenshot_lines.append(
                     "说明：截图用于补充页面真实排版、叠加文案、按钮诱导、免责声明位置与页面上下文。"
                 )
