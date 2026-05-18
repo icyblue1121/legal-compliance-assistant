@@ -31,8 +31,9 @@ class WebpageScreenshot:
     risk_score: Optional[int] = None
 
 
-def screenshot_audit_enabled() -> bool:
-    return os.environ.get("WEBPAGE_SCREENSHOT_AUDIT", "").strip().lower() in {"1", "true", "yes", "on"}
+def screenshot_audit_enabled(value: Optional[str] = None) -> bool:
+    raw_value = os.environ.get("WEBPAGE_SCREENSHOT_AUDIT", "") if value is None else value
+    return str(raw_value).strip().lower() in {"1", "true", "yes", "on"}
 
 
 def _env_int(name: str, default: int, *, minimum: int, maximum: int) -> int:

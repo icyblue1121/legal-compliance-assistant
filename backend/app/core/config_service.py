@@ -40,6 +40,13 @@ CONFIG_SCHEMA: dict[str, dict] = {
     # 管理端对外可访问的根 URL（用于告警邮件中的「查看详情」链接），勿尾斜杠。未配置时告警模块回退 localhost。
     "PUBLIC_ADMIN_BASE_URL": {"secret": False, "default": ""},
     "DEFAULT_RISK_THRESHOLD": {"secret": False, "default": "75"},
+    "WEBPAGE_SCREENSHOT_AUDIT": {
+        "secret": False,
+        "default": "false",
+        "type": "boolean",
+        "label": "网页栏目分段截图审核",
+        "help": "开启后，网页审核会使用浏览器渲染页面，并按栏目分段补充截图证据。",
+    },
 }
 
 SECRET_KEYS = {k for k, v in CONFIG_SCHEMA.items() if v["secret"]}

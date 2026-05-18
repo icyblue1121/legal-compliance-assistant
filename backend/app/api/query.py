@@ -10,6 +10,7 @@ from fastapi import APIRouter, Depends, UploadFile, File, Form, HTTPException, B
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
 
+from app.core.config_service import get_config
 from app.db import get_db
 from app.models.project import Project
 from app.models.query import Query
@@ -212,7 +213,8 @@ async def submit_query(
                 warnings.append(
                     f"已抓取 {len(webpage_audit_images)} 张网页主视觉/轮播/海报图片：系统将尝试对全部图片进行 AI 视觉审核。"
                 )
-        if webpage_screenshot.screenshot_audit_enabled():
+        screenshot_audit_config = await get_config(db, "WEBPAGE_SCREENSHOT_AUDIT")
+        if webpage_screenshot.screenshot_audit_enabled(screenshot_audit_config):
             try:
                 screenshot_images = await webpage_screenshot.capture_webpage_screenshots(webpage_result.url)
             except Exception as exc:

@@ -1,5 +1,5 @@
 # 法务合规审核助手 — 本地统一命令（路径相对于本 Makefile 所在仓库根目录）
-.PHONY: test-backend test-frontend build-frontend test-all ci-local preflight preflight-fast help
+.PHONY: test-backend test-frontend build-frontend test-all ci-local preflight preflight-fast dev dev-build dev-down help
 
 BACKEND_DIR  := $(CURDIR)/backend
 FRONTEND_DIR := $(CURDIR)/frontend
@@ -17,6 +17,9 @@ help:
 	@echo "  ci-local       - 尽量按 GitHub Actions 顺序：装依赖、pytest、npm ci、test、build"
 	@echo "  preflight      - 上线前检查：环境变量、DB、/api/health、pytest + 前端 test/build"
 	@echo "  preflight-fast - 同上但跳过 pytest 与前端 test/build（仅快速门禁）"
+	@echo "  dev            - Docker 本地热重载：前端 Vite + 后端 uvicorn --reload"
+	@echo "  dev-build      - 预构建本地镜像并复用 BuildKit 下载缓存"
+	@echo "  dev-down       - 停止本地热重载容器"
 
 test-backend:
 	cd $(BACKEND_DIR) && \
@@ -49,3 +52,11 @@ preflight-fast:
 		TEST_DATABASE_URL="$(TEST_DATABASE_URL)" SECRET_KEY="$(SECRET_KEY)" \
 		python3 scripts/preflight.py --fast
 
+dev:
+	cd $(CURDIR) && docker compose -f docker-compose.yml -f docker-compose.dev.yml up db backend frontend-dev
+
+dev-build:
+	cd $(CURDIR) && DOCKER_BUILDKIT=1 docker compose build
+
+dev-down:
+	cd $(CURDIR) && docker compose -f docker-compose.yml -f docker-compose.dev.yml down

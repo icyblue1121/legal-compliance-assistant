@@ -1,8 +1,28 @@
 import React, { useEffect, useState } from 'react'
-import { Form, Input, Button, message, Typography, Card } from 'antd'
+import { Form, Input, Button, message, Typography, Card, Switch } from 'antd'
 import { api } from '../../../utils/api'
 
 const { Paragraph } = Typography
+
+function isBooleanConfig(meta) {
+  return meta?.type === 'boolean'
+}
+
+function toBoolean(value) {
+  return ['1', 'true', 'yes', 'on'].includes(String(value ?? '').trim().toLowerCase())
+}
+
+function prepareFormValues(schema, values) {
+  const nextValues = { ...values }
+  Object.keys(schema).forEach((key) => {
+    if (schema[key]?.secret) {
+      nextValues[key] = ''
+    } else if (isBooleanConfig(schema[key])) {
+      nextValues[key] = toBoolean(values[key])
+    }
+  })
+  return nextValues
+}
 
 export default function ConfigPage() {
   const [form] = Form.useForm()
@@ -16,13 +36,9 @@ export default function ConfigPage() {
       .then((res) => {
         const nextSchema = res.data.schema || {}
         const vals = res.data.configs || {}
-        const safeVals = { ...vals }
-        Object.keys(nextSchema).forEach((k) => {
-          if (nextSchema[k]?.secret) safeVals[k] = ''
-        })
         setSchema(nextSchema)
         setInitialValues(vals)
-        form.setFieldsValue(safeVals)
+        form.setFieldsValue(prepareFormValues(nextSchema, vals))
       })
       .catch(() => message.error('加载配置失败（需超级管理员）'))
   }, [form])
@@ -39,6 +55,14 @@ export default function ConfigPage() {
         if (!val || !String(val).trim()) return
         if (String(val).includes('***')) return
         updates[k] = String(val)
+        return
+      }
+
+      if (isBooleanConfig(schema[k])) {
+        const serialized = val ? 'true' : 'false'
+        if (serialized !== String(prev ?? '')) {
+          updates[k] = serialized
+        }
         return
       }
 
@@ -61,13 +85,9 @@ export default function ConfigPage() {
       const res = await api.get('/admin/config')
       const nextSchema = res.data.schema || {}
       const vals = res.data.configs || {}
-      const safeVals = { ...vals }
-      Object.keys(nextSchema).forEach((k) => {
-        if (nextSchema[k]?.secret) safeVals[k] = ''
-      })
       setSchema(nextSchema)
       setInitialValues(vals)
-      form.setFieldsValue(safeVals)
+      form.setFieldsValue(prepareFormValues(nextSchema, vals))
     } catch (e) {
       message.error(e.response?.data?.detail || '保存失败')
     } finally {
@@ -83,14 +103,24 @@ export default function ConfigPage() {
       <Card>
         <Form form={form} layout="vertical" onFinish={onFinish}>
           {keys.map((k) => (
-            <Form.Item key={k} name={k} label={k}>
-              <Input
-                placeholder={
-                  schema[k]?.secret
-                    ? '已设置则留空；仅在需要更换时输入新值'
-                    : schema[k]?.default
-                }
-              />
+            <Form.Item
+              key={k}
+              name={k}
+              label={schema[k]?.label || k}
+              valuePropName={isBooleanConfig(schema[k]) ? 'checked' : 'value'}
+              extra={schema[k]?.help}
+            >
+              {isBooleanConfig(schema[k]) ? (
+                <Switch checkedChildren="开启" unCheckedChildren="关闭" />
+              ) : (
+                <Input
+                  placeholder={
+                    schema[k]?.secret
+                      ? '已设置则留空；仅在需要更换时输入新值'
+                      : schema[k]?.default
+                  }
+                />
+              )}
             </Form.Item>
           ))}
           <Button type="primary" htmlType="submit" loading={loading}>

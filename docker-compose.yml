@@ -13,6 +13,8 @@ services:
     build:
       context: ./backend
       dockerfile: Dockerfile
+      args:
+        INSTALL_PLAYWRIGHT: "true"
     ports:
       - "8000:8000"
     depends_on:

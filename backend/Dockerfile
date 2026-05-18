@@ -1,3 +1,5 @@
+# syntax=docker/dockerfile:1.7
+
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -11,13 +13,44 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
-RUN pip install --no-cache-dir -r requirements.txt
+RUN --mount=type=cache,target=/root/.cache/pip \
+    pip install -r requirements.txt
 
 ARG INSTALL_PLAYWRIGHT=false
 COPY requirements-screenshot.txt ./
-RUN if [ "$INSTALL_PLAYWRIGHT" = "true" ]; then \
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/root/.cache/ms-playwright \
+    if [ "$INSTALL_PLAYWRIGHT" = "true" ]; then \
+        apt-get update && apt-get install -y --no-install-recommends \
+            ca-certificates \
+            fonts-liberation \
+            fonts-noto-color-emoji \
+            fonts-unifont \
+            libasound2t64 \
+            libatk-bridge2.0-0t64 \
+            libatk1.0-0t64 \
+            libatspi2.0-0t64 \
+            libcups2t64 \
+            libdbus-1-3 \
+            libdrm2 \
+            libgbm1 \
+            libgtk-3-0t64 \
+            libnspr4 \
+            libnss3 \
+            libx11-6 \
+            libx11-xcb1 \
+            libxcb1 \
+            libxcomposite1 \
+            libxdamage1 \
+            libxext6 \
+            libxfixes3 \
+            libxkbcommon0 \
+            libxrandr2 \
+            libxshmfence1 \
+            xdg-utils \
+        && rm -rf /var/lib/apt/lists/* && \
         pip install --timeout 1000 --retries 10 --progress-bar off -r requirements-screenshot.txt && \
-        python -m playwright install --with-deps chromium; \
+        python -m playwright install chromium; \
     fi
 
 COPY . .
