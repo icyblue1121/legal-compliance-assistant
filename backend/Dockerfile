@@ -1,5 +1,3 @@
-# syntax=docker/dockerfile:1.7
-
 FROM python:3.12-slim
 
 WORKDIR /app
@@ -8,20 +6,31 @@ WORKDIR /app
 ENV PYTHONPATH=/app
 
 # 系统依赖（pymupdf 需要）
-RUN apt-get update && apt-get install -y --no-install-recommends \
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    sed -i 's/deb.debian.org/mirrors.ustc.edu.cn/g' /etc/apt/sources.list.d/debian.sources && \
+    apt-get -o Acquire::Retries=10 update && \
+    apt-get -o Acquire::Retries=10 install -y --no-install-recommends \
     libmupdf-dev \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .
 RUN --mount=type=cache,target=/root/.cache/pip \
-    pip install -r requirements.txt
+    pip install -i https://mirrors.aliyun.com/pypi/simple/ \
+        --trusted-host mirrors.aliyun.com \
+        --retries 10 --timeout 120 \
+        -r requirements.txt
 
 ARG INSTALL_PLAYWRIGHT=false
 COPY requirements-screenshot.txt ./
+# Browser binaries must NOT use a BuildKit cache mount — cache mounts are
+# discarded after the build step and the binaries would be absent at runtime.
 RUN --mount=type=cache,target=/root/.cache/pip \
-    --mount=type=cache,target=/root/.cache/ms-playwright \
+    --mount=type=cache,target=/var/cache/apt \
+    --mount=type=cache,target=/var/lib/apt/lists \
     if [ "$INSTALL_PLAYWRIGHT" = "true" ]; then \
-        apt-get update && apt-get install -y --no-install-recommends \
+        export DEBIAN_FRONTEND=noninteractive; \
+        apt-get -o Acquire::Retries=10 update && apt-get -o Acquire::Retries=10 install -y --no-install-recommends --fix-missing \
             ca-certificates \
             fonts-liberation \
             fonts-noto-color-emoji \
@@ -49,7 +58,8 @@ RUN --mount=type=cache,target=/root/.cache/pip \
             libxshmfence1 \
             xdg-utils \
         && rm -rf /var/lib/apt/lists/* && \
-        pip install --timeout 1000 --retries 10 --progress-bar off -r requirements-screenshot.txt && \
+        pip install -i https://mirrors.aliyun.com/pypi/simple/ --trusted-host mirrors.aliyun.com \
+            --timeout 1000 --retries 10 --progress-bar off -r requirements-screenshot.txt && \
         python -m playwright install chromium; \
     fi
 
