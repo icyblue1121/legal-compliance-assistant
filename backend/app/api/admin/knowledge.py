@@ -31,6 +31,7 @@ CHUNK_MODES = {"semantic", "char", "markdown"}
 class ReindexRequest(BaseModel):
     chunk_mode: str | None = None
     chunk_params: dict | None = None
+    full_inject: bool | None = None
 
 router = APIRouter(tags=["admin-knowledge"])
 
@@ -119,6 +120,8 @@ async def reindex_file(
         kf.chunk_mode = chunk_mode
     if body and body.chunk_params is not None:
         kf.chunk_params = _sanitize_chunk_params(body.chunk_params)
+    if body and body.full_inject is not None:
+        kf.full_inject = body.full_inject
     kf.status = "pending"
     kf.error_message = None
     await db.commit()
@@ -178,6 +181,7 @@ def _serialize(kf: KnowledgeFile) -> dict:
         "chunk_mode": kf.chunk_mode,
         "chunk_params": kf.chunk_params or {},
         "chunk_count": kf.chunk_count,
+        "full_inject": kf.full_inject,
         "status": kf.status,
         "error_message": kf.error_message,
         "uploaded_at": kf.uploaded_at.isoformat(),

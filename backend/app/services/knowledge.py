@@ -235,15 +235,56 @@ async def delete_file_vectors(project_id: str, file_id: str):
         pass
 
 
-async def search(db: AsyncSession, project_id: str, query_text: str) -> list[str]:
+FULL_INJECT_MAX_CHARS = 16000
+
+
+async def get_full_inject_chunks(
+    db: AsyncSession, project_id: str
+) -> tuple[list[str], list[str]]:
+    """读取标记为整份注入的知识文件（如审核清单/基线），返回 (带来源前缀的全文片段, 文件ID列表)。
+
+    这类文件不走 top-k 相似度检索，而是整份注入 prompt，确保清单中的强制项不会因检索遗漏。
+    """
+    result = await db.execute(
+        select(KnowledgeFile).where(
+            KnowledgeFile.project_id == uuid.UUID(project_id),
+            KnowledgeFile.full_inject == True,  # noqa: E712
+        )
+    )
+    files = result.scalars().all()
+    chunks: list[str] = []
+    file_ids: list[str] = []
+    for kf in files:
+        file_ids.append(str(kf.id))
+        try:
+            text = parse_file(kf.storage_path)
+        except Exception:
+            continue
+        text = (text or "").strip()
+        if not text:
+            continue
+        if len(text) > FULL_INJECT_MAX_CHARS:
+            text = text[:FULL_INJECT_MAX_CHARS]
+        chunks.append(f"[来源：{kf.filename}]\n{text}")
+    return chunks, file_ids
+
+
+async def search(
+    db: AsyncSession,
+    project_id: str,
+    query_text: str,
+    exclude_file_ids: list[str] | None = None,
+) -> list[str]:
     """RAG 检索，返回最相关的文本片段列表"""
-    top_k = int(await get_config(db, "RAG_TOP_K") or 5)
+    top_k = int(await get_config(db, "RAG_TOP_K") or 8)
     from app.services.embedding import get_embedding
     query_embedding = await get_embedding(db, query_text)
     collection = _get_collection(project_id)
+    where = {"file_id": {"$nin": list(exclude_file_ids)}} if exclude_file_ids else None
     results = collection.query(
         query_embeddings=[query_embedding],
         n_results=min(top_k, collection.count() or 1),
+        where=where,
         include=["documents", "metadatas"],
     )
     docs = results.get("documents", [[]])[0]

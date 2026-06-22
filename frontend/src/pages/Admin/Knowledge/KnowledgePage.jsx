@@ -13,6 +13,7 @@ import {
   Modal,
   Form,
   InputNumber,
+  Switch,
   Alert,
 } from 'antd'
 import { InfoCircleOutlined, SettingOutlined, UploadOutlined } from '@ant-design/icons'
@@ -139,6 +140,7 @@ export default function KnowledgePage() {
     setConfigFile(row)
     form.setFieldsValue({
       chunk_mode: defaultChunkMode(row),
+      full_inject: !!row?.full_inject,
       ...defaultChunkParams(row),
     })
     setConfigOpen(true)
@@ -166,6 +168,7 @@ export default function KnowledgePage() {
       await api.post(`/admin/knowledge/${projectId}/reindex/${row.id}`, {
         chunk_mode: chunkMode,
         chunk_params: chunkParams,
+        full_inject: !!values.full_inject,
       })
       message.success('已提交索引任务')
       closeConfigModal()
@@ -190,6 +193,13 @@ export default function KnowledgePage() {
     { title: '大小', dataIndex: 'file_size', key: 'sz' },
     { title: '切片方式', dataIndex: 'chunk_mode', key: 'chunk_mode', render: (mode) => mode || '未配置' },
     { title: '分块', dataIndex: 'chunk_count', key: 'cc' },
+    {
+      title: '注入方式',
+      dataIndex: 'full_inject',
+      key: 'fi',
+      render: (full) =>
+        full ? <Tag color="purple">整份注入</Tag> : <Tag>top-k 检索</Tag>,
+    },
     {
       title: '状态',
       dataIndex: 'status',
@@ -270,6 +280,21 @@ export default function KnowledgePage() {
                 label: modeLabelWithHelp(item),
               }))}
             />
+          </Form.Item>
+
+          <Form.Item
+            name="full_inject"
+            valuePropName="checked"
+            label={
+              <Space size={6}>
+                <span>整份注入审核 prompt</span>
+                <Tooltip title="开启后该文件整份注入审核 prompt，不走 top-k 相似度检索。适合审核清单/合规基线，确保每条强制项都被核对、不被检索遗漏。仍会按上面设置切片用于其它检索场景。">
+                  <InfoCircleOutlined style={{ color: '#8c8c8c' }} />
+                </Tooltip>
+              </Space>
+            }
+          >
+            <Switch />
           </Form.Item>
 
           {selectedMode === 'char' ? (
