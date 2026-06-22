@@ -163,7 +163,12 @@ async def submit_query(
         except Exception:
             raise HTTPException(status_code=400, detail="网页内容抓取失败，请稍后重试或粘贴页面文字提交")
 
-        webpage_parts = [f"【网页URL】{webpage_result.url}"]
+        # Preserve the exact URL the user submitted (including #/ fragments and
+        # path) as the primary record; show the fetched/redirected URL only when
+        # it actually differs. The raw input must never be silently rewritten.
+        webpage_parts = [f"【提交网址】{url}"]
+        if webpage_result.url and webpage_result.url != url:
+            webpage_parts.append(f"【实际抓取地址】{webpage_result.url}")
         if webpage_result.title:
             webpage_parts.append(f"【网页标题】{webpage_result.title}")
         if webpage_result.description:

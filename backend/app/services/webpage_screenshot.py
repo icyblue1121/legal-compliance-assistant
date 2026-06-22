@@ -569,6 +569,11 @@ async def capture_webpage_render_evidence(raw_url: str) -> WebpageRenderEvidence
             except PlaywrightTimeoutError:
                 pass
 
+            # Capture text BEFORE dismissing the popup: on-load popups on these
+            # portals often carry compliance-relevant links (《隐私政策》/《用户协议》)
+            # that would be lost once the popup is closed.
+            pre_dismiss_text = await _extract_rendered_text(page)
+
             # Simulate human browsing: capture+dismiss any on-load popup first.
             popup_screenshots = await _capture_and_dismiss_popups(page, viewport_width, viewport_height)
 
@@ -580,23 +585,43 @@ async def capture_webpage_render_evidence(raw_url: str) -> WebpageRenderEvidence
                 screenshots = await _swiper_screenshot_strategy(
                     page, navigation_url, viewport_width, viewport_height
                 )
-                rendered_text = await _extract_rendered_text(page)
+                post_text = await _extract_rendered_text(page)
             else:
                 # Scroll so lazy-loaded content (bottom nav, compliance footer) renders
                 # before we extract text and detect sections.
                 max_steps = _env_int("WEBPAGE_SCROLL_MAX_STEPS", DEFAULT_SCROLL_MAX_STEPS, minimum=1, maximum=100)
                 settle_ms = _env_int("WEBPAGE_SCROLL_SETTLE_MS", DEFAULT_SCROLL_SETTLE_MS, minimum=100, maximum=2000)
                 await _human_scroll_to_bottom(page, viewport_height, max_steps, settle_ms)
-                rendered_text = await _extract_rendered_text(page)
+                post_text = await _extract_rendered_text(page)
                 screenshots = await _section_aware_screenshot_strategy(
                     page, navigation_url, viewport_width, viewport_height
                 )
+            rendered_text = _merge_rendered_text(pre_dismiss_text, post_text)
             return WebpageRenderEvidence(
                 rendered_text=rendered_text,
                 screenshots=popup_screenshots + screenshots,
             )
         finally:
             await browser.close()
+
+
+def _merge_rendered_text(pre_text: str, post_text: str) -> str:
+    """Union the pre-dismiss and post-walk visible text, preserving order, deduped by line.
+
+    Keeps popup-borne text (privacy policy / user agreement links) that the
+    post-dismiss snapshot would otherwise drop, while still including content
+    that only appears after scrolling/panel-walking.
+    """
+    seen: set[str] = set()
+    lines: list[str] = []
+    for source in (pre_text, post_text):
+        for line in (source or "").splitlines():
+            stripped = line.strip()
+            if not stripped or stripped in seen:
+                continue
+            seen.add(stripped)
+            lines.append(stripped)
+    return "\n".join(lines)[:MAX_RENDERED_TEXT_CHARS]
 
 
 async def _extract_rendered_text(page) -> str:
