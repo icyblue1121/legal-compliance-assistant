@@ -162,3 +162,61 @@ class TestSectionRisk:
         risk = webpage_sections.SectionRisk(risk_level="HIGH", risk_score=90)
         assert risk.risk_level == "HIGH"
         assert risk.risk_score == 90
+
+
+class FakeElement:
+    def __init__(self, *, class_name: str, text: str, top: int = 0, height: int = 120):
+        self._class_name = class_name
+        self._text = text
+        self._top = top
+        self._height = height
+
+    async def get_attribute(self, name: str):
+        return self._class_name if name == "class" else None
+
+    async def bounding_box(self):
+        return {"x": 0, "y": self._top, "width": 1000, "height": self._height}
+
+    async def text_content(self):
+        return self._text
+
+
+class FakePage:
+    def __init__(self, elements_by_selector):
+        self._elements_by_selector = elements_by_selector
+
+    async def query_selector_all(self, selector: str):
+        return self._elements_by_selector.get(selector, [])
+
+
+class TestDetectPageSections:
+    @pytest.mark.asyncio
+    async def test_keeps_footer_when_it_contains_game_compliance_text(self):
+        footer = FakeElement(
+            class_name="footer-container",
+            text=(
+                "抵制不良游戏 | 拒绝盗版游戏 | 注意自我保护 | 谨防受骗上当\n"
+                "适度游戏益脑 | 沉迷游戏伤身 | 合理安排时间 | 享受健康生活"
+            ),
+            top=3200,
+            height=180,
+        )
+
+        sections = await webpage_sections.detect_page_sections(FakePage({"footer": [footer]}))
+
+        assert len(sections) == 1
+        assert sections[0].top == 3200
+        assert sections[0].is_required is True
+
+    @pytest.mark.asyncio
+    async def test_skips_footer_noise_without_compliance_text(self):
+        footer = FakeElement(
+            class_name="footer-container",
+            text="友情链接 | 返回顶部 | 站点地图",
+            top=3200,
+            height=120,
+        )
+
+        sections = await webpage_sections.detect_page_sections(FakePage({"footer": [footer]}))
+
+        assert sections == []
