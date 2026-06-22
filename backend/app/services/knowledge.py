@@ -41,13 +41,15 @@ async def index_file(db: AsyncSession, file_id: str):
     await db.commit()
 
     try:
-        chunk_mode = (await get_config(db, "RAG_CHUNK_MODE") or "semantic").strip().lower()
-
         text = parse_file(kf.storage_path)
+        chunk_mode = _normalize_chunk_mode(kf.chunk_mode, kf.file_type)
+        chunk_params = kf.chunk_params or {}
         if chunk_mode == "semantic":
-            chunks = await _semantic_split_text(db, text)
+            chunks = await _semantic_split_text(db, text, chunk_params)
+        elif chunk_mode == "markdown":
+            chunks = await _markdown_split_text(db, text, chunk_params)
         else:
-            chunks = await _char_split_text(db, text)
+            chunks = await _char_split_text(db, text, chunk_params)
         if not chunks:
             raise ValueError("文件内容为空")
 
@@ -75,6 +77,7 @@ async def index_file(db: AsyncSession, file_id: str):
         )
 
         kf.status = "indexed"
+        kf.chunk_mode = chunk_mode
         kf.chunk_count = len(chunks)
         kf.indexed_at = datetime.now(timezone.utc)
         await db.commit()
@@ -86,16 +89,65 @@ async def index_file(db: AsyncSession, file_id: str):
         raise
 
 
-async def _char_split_text(db: AsyncSession, text: str) -> list[str]:
+def _normalize_chunk_mode(chunk_mode: str | None, file_type: str | None = None) -> str:
+    mode = (chunk_mode or "").strip().lower()
+    if mode in {"semantic", "char", "markdown"}:
+        return mode
+    return "markdown" if (file_type or "").lower() == "md" else "semantic"
+
+
+def _param_int(params: dict, key: str, fallback: str | int) -> int:
+    value = params.get(key)
+    return int(value if value not in (None, "") else fallback)
+
+
+def _param_float(params: dict, key: str, fallback: str | float) -> float:
+    value = params.get(key)
+    return float(value if value not in (None, "") else fallback)
+
+
+async def _char_split_text(db: AsyncSession, text: str, params: dict | None = None) -> list[str]:
     from langchain_text_splitters import RecursiveCharacterTextSplitter
 
-    chunk_size = int(await get_config(db, "RAG_CHUNK_SIZE") or 800)
-    chunk_overlap = int(await get_config(db, "RAG_CHUNK_OVERLAP") or 100)
+    params = params or {}
+    chunk_size = _param_int(params, "chunk_size", await get_config(db, "RAG_CHUNK_SIZE") or 800)
+    chunk_overlap = _param_int(params, "chunk_overlap", await get_config(db, "RAG_CHUNK_OVERLAP") or 100)
     splitter = RecursiveCharacterTextSplitter(
         chunk_size=chunk_size,
         chunk_overlap=chunk_overlap,
     )
     return splitter.split_text(text)
+
+
+async def _markdown_split_text(db: AsyncSession, text: str, params: dict | None = None) -> list[str]:
+    params = params or {}
+    max_chars = _param_int(params, "max_chars", await get_config(db, "RAG_SEMANTIC_MAX_CHARS") or 1200)
+    min_chars = _param_int(params, "min_chars", await get_config(db, "RAG_SEMANTIC_MIN_CHARS") or 300)
+    lines = (text or "").replace("\r\n", "\n").splitlines()
+    chunks: list[str] = []
+    current: list[str] = []
+
+    def flush() -> None:
+        nonlocal current
+        chunk = "\n".join(current).strip()
+        if chunk:
+            chunks.append(chunk)
+        current = []
+
+    for line in lines:
+        heading_match = re.match(r"^(#{1,6})\s+\S", line.strip())
+        heading_level = len(heading_match.group(1)) if heading_match else 0
+        is_primary_heading = 0 < heading_level <= 2
+        if is_primary_heading and current and len("\n".join(current)) >= min_chars:
+            flush()
+        current.append(line)
+        if len("\n".join(current)) > max_chars and not is_primary_heading:
+            flush()
+
+    flush()
+    if chunks:
+        return chunks
+    return await _semantic_split_text(db, text, params)
 
 
 def _split_sentences(text: str) -> list[str]:
@@ -125,11 +177,16 @@ def _cosine_similarity(v1: list[float], v2: list[float]) -> float:
     return dot / ((norm1 ** 0.5) * (norm2 ** 0.5))
 
 
-async def _semantic_split_text(db: AsyncSession, text: str) -> list[str]:
-    threshold = float(await get_config(db, "RAG_SEMANTIC_THRESHOLD") or 0.78)
-    min_chars = int(await get_config(db, "RAG_SEMANTIC_MIN_CHARS") or 300)
-    max_chars = int(await get_config(db, "RAG_SEMANTIC_MAX_CHARS") or 1200)
-    overlap_sentences = int(await get_config(db, "RAG_SEMANTIC_OVERLAP_SENTENCES") or 1)
+async def _semantic_split_text(db: AsyncSession, text: str, params: dict | None = None) -> list[str]:
+    params = params or {}
+    threshold = _param_float(params, "semantic_threshold", await get_config(db, "RAG_SEMANTIC_THRESHOLD") or 0.78)
+    min_chars = _param_int(params, "min_chars", await get_config(db, "RAG_SEMANTIC_MIN_CHARS") or 300)
+    max_chars = _param_int(params, "max_chars", await get_config(db, "RAG_SEMANTIC_MAX_CHARS") or 1200)
+    overlap_sentences = _param_int(
+        params,
+        "overlap_sentences",
+        await get_config(db, "RAG_SEMANTIC_OVERLAP_SENTENCES") or 1,
+    )
 
     sentences = _split_sentences(text)
     if not sentences:

@@ -1,5 +1,5 @@
 # 法务合规审核助手 — 本地统一命令（路径相对于本 Makefile 所在仓库根目录）
-.PHONY: test-backend test-frontend build-frontend test-all ci-local preflight preflight-fast dev dev-build dev-down help
+.PHONY: test-backend test-frontend build-frontend test-all ci-local preflight preflight-fast dev dev-build dev-down prod-build prod-up rebuild-backend rebuild-frontend help
 
 BACKEND_DIR  := $(CURDIR)/backend
 FRONTEND_DIR := $(CURDIR)/frontend
@@ -20,6 +20,10 @@ help:
 	@echo "  dev            - Docker 本地热重载：前端 Vite + 后端 uvicorn --reload"
 	@echo "  dev-build      - 预构建本地镜像并复用 BuildKit 下载缓存"
 	@echo "  dev-down       - 停止本地热重载容器"
+	@echo "  prod-build     - 构建生产镜像并启用 BuildKit 缓存"
+	@echo "  prod-up        - 使用已构建镜像启动生产 compose，不强制重新构建"
+	@echo "  rebuild-backend  - 仅重建后端镜像"
+	@echo "  rebuild-frontend - 仅重建前端镜像"
 
 test-backend:
 	cd $(BACKEND_DIR) && \
@@ -60,3 +64,15 @@ dev-build:
 
 dev-down:
 	cd $(CURDIR) && docker compose -f docker-compose.yml -f docker-compose.dev.yml down
+
+prod-build:
+	cd $(CURDIR) && DOCKER_BUILDKIT=1 COMPOSE_DOCKER_CLI_BUILD=1 docker compose build
+
+prod-up:
+	cd $(CURDIR) && docker compose up -d
+
+rebuild-backend:
+	cd $(CURDIR) && DOCKER_BUILDKIT=1 COMPOSE_DOCKER_CLI_BUILD=1 docker compose build backend
+
+rebuild-frontend:
+	cd $(CURDIR) && DOCKER_BUILDKIT=1 COMPOSE_DOCKER_CLI_BUILD=1 docker compose build frontend

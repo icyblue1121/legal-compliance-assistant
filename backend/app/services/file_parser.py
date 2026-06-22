@@ -12,6 +12,8 @@ def parse_file(file_path: str) -> str:
         return _parse_docx(file_path)
     elif suffix in (".xlsx", ".xls"):
         return _parse_xlsx(file_path)
+    elif suffix in (".md", ".txt"):
+        return _parse_text(file_path)
     else:
         raise ValueError(f"不支持的文件类型: {suffix}")
 
@@ -53,3 +55,13 @@ def _parse_xlsx(path: str) -> str:
             if row_text.strip():
                 parts.append(row_text)
     return "\n".join(parts)
+
+
+def _parse_text(path: str) -> str:
+    data = Path(path).read_bytes()
+    for encoding in ("utf-8-sig", "utf-8", "gb18030"):
+        try:
+            return data.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return data.decode("utf-8", errors="replace")

@@ -2,14 +2,7 @@ services:
   frontend-dev:
     image: node:20-alpine
     working_dir: /app
-    command: >
-      sh -c '
-        HASH="$$(sha256sum package.json package-lock.json)";
-        if [ ! -d node_modules/vite ] || [ "$$HASH" != "$$(cat node_modules/.deps.hash 2>/dev/null)" ]; then
-          npm ci && printf "%s" "$$HASH" > node_modules/.deps.hash;
-        fi;
-        npm run dev -- --host 0.0.0.0
-      '
+    command: sh scripts/dev-entrypoint.sh
     ports:
       - "5173:5173"
     volumes:
@@ -18,6 +11,7 @@ services:
       - frontend_npm_cache:/root/.npm
     environment:
       VITE_API_BASE_URL: http://127.0.0.1:8000
+      VITE_API_PROXY_TARGET: http://backend:8000
     depends_on:
       - backend
     restart: unless-stopped
