@@ -15,6 +15,7 @@ DEFAULT_VIEWPORT_WIDTH = 1365
 DEFAULT_VIEWPORT_HEIGHT = 768
 DEFAULT_MAX_SLICES = 3
 MAX_SCREENSHOTS_PER_AUDIT = 10
+MAX_RENDERED_TEXT_CHARS = 20_000
 
 
 @dataclass(frozen=True)
@@ -29,6 +30,12 @@ class WebpageScreenshot:
     section_name: Optional[str] = None
     risk_level: Optional[str] = None
     risk_score: Optional[int] = None
+
+
+@dataclass(frozen=True)
+class WebpageRenderEvidence:
+    rendered_text: str
+    screenshots: list[WebpageScreenshot]
 
 
 def screenshot_audit_enabled(value: Optional[str] = None) -> bool:
@@ -73,6 +80,7 @@ async def _capture_section_screenshots(
     viewport_height: int,
     risk_level: str,
     risk_score: int,
+    is_required: bool = False,
 ) -> list[WebpageScreenshot]:
     """Capture screenshots for a specific section."""
     from app.services import webpage_sections
@@ -86,13 +94,18 @@ async def _capture_section_screenshots(
         await page.wait_for_timeout(150)
         content = await page.screenshot(type="png", full_page=False)
 
-        label = f"{section_name}截图" if index == 1 else f"{section_name}截图-{index}"
+        if is_required:
+            label = "页尾合规信息截图" if index == 1 else f"页尾合规信息截图-{index}"
+            reason_prefix = "页尾合规信息截图"
+        else:
+            label = f"{section_name}截图" if index == 1 else f"{section_name}截图-{index}"
+            reason_prefix = "栏目截图"
         screenshots.append(
             WebpageScreenshot(
                 url=page.url,
                 media_type="image/png",
                 content=content,
-                reason=f"栏目截图，浏览器渲染视口 {viewport_width}x{viewport_height}，滚动位置 {scroll_position}px",
+                reason=f"{reason_prefix}，浏览器渲染视口 {viewport_width}x{viewport_height}，滚动位置 {scroll_position}px",
                 label=label,
                 width=viewport_width,
                 height=viewport_height,
@@ -128,9 +141,7 @@ async def _section_aware_screenshot_strategy(
             # Get section text content for risk scoring
             section_text = ""
             try:
-                element = await page.query_selector(section.selector)
-                if element:
-                    section_text = (await element.text_content() or "").strip()[:1000]
+                section_text = section.text[:1000]
             except Exception as e:
                 logger.debug(f"Failed to get text for section {section.name}: {e}")
 
@@ -159,6 +170,7 @@ async def _section_aware_screenshot_strategy(
             # Prioritize HIGH risk sections
             section_plans.sort(
                 key=lambda x: (
+                    x["section"].is_required,
                     x["risk"].risk_level == "HIGH",
                     x["risk"].risk_score,
                 ),
@@ -188,6 +200,7 @@ async def _section_aware_screenshot_strategy(
                     viewport_height,
                     plan["risk"].risk_level,
                     plan["risk"].risk_score,
+                    plan["section"].is_required,
                 )
                 screenshots.extend(section_screenshots)
             except Exception as e:
@@ -236,6 +249,11 @@ async def _legacy_screenshot_strategy(
 
 async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
     """Render a public webpage and capture viewport-sized PNG evidence slices using section-aware strategy."""
+    return (await capture_webpage_render_evidence(raw_url)).screenshots
+
+
+async def capture_webpage_render_evidence(raw_url: str) -> WebpageRenderEvidence:
+    """Render a public webpage and capture visible text plus screenshot evidence."""
     navigation_url = await webpage._ensure_public_url(raw_url)
     timeout_ms = _env_int(
         "WEBPAGE_SCREENSHOT_TIMEOUT_SECONDS",
@@ -275,6 +293,17 @@ async def capture_webpage_screenshots(raw_url: str) -> list[WebpageScreenshot]:
             except PlaywrightTimeoutError:
                 pass
 
-            return await _section_aware_screenshot_strategy(page, navigation_url, viewport_width, viewport_height)
+            rendered_text = await _extract_rendered_text(page)
+            screenshots = await _section_aware_screenshot_strategy(page, navigation_url, viewport_width, viewport_height)
+            return WebpageRenderEvidence(rendered_text=rendered_text, screenshots=screenshots)
         finally:
             await browser.close()
+
+
+async def _extract_rendered_text(page) -> str:
+    try:
+        rendered_text = await page.evaluate("() => document.body ? document.body.innerText : ''")
+    except Exception as exc:
+        logger.debug(f"Failed to extract rendered page text: {exc}")
+        return ""
+    return webpage._compact_text(str(rendered_text or "").splitlines())[:MAX_RENDERED_TEXT_CHARS]

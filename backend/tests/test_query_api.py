@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import base64
+from types import SimpleNamespace
 
 import pytest
 from httpx import AsyncClient
@@ -539,28 +540,31 @@ async def test_query_url_adds_screenshot_evidence_when_enabled(
             text="页面文字",
         )
 
-    async def fake_capture_webpage_screenshots(raw_url: str):
+    async def fake_capture_webpage_render_evidence(raw_url: str):
         assert raw_url == "https://example.com/ad"
-        return [
-            WebpageScreenshot(
-                url=raw_url,
-                media_type="image/png",
-                content=first_screenshot,
-                reason="首屏截图，浏览器渲染后视口 1365x768，滚动位置 0px",
-                label="首屏截图",
-                width=1365,
-                height=768,
-            ),
-            WebpageScreenshot(
-                url=raw_url,
-                media_type="image/png",
-                content=second_screenshot,
-                reason="页面截图切片2，浏览器渲染后视口 1365x768，滚动位置 768px",
-                label="页面截图切片2",
-                width=1365,
-                height=768,
-            ),
-        ]
+        return SimpleNamespace(
+            rendered_text="",
+            screenshots=[
+                WebpageScreenshot(
+                    url=raw_url,
+                    media_type="image/png",
+                    content=first_screenshot,
+                    reason="首屏截图，浏览器渲染后视口 1365x768，滚动位置 0px",
+                    label="首屏截图",
+                    width=1365,
+                    height=768,
+                ),
+                WebpageScreenshot(
+                    url=raw_url,
+                    media_type="image/png",
+                    content=second_screenshot,
+                    reason="页面截图切片2，浏览器渲染后视口 1365x768，滚动位置 768px",
+                    label="页面截图切片2",
+                    width=1365,
+                    height=768,
+                ),
+            ],
+        )
 
     async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
         assert "【网页截图证据】" in user_content
@@ -581,7 +585,10 @@ async def test_query_url_adds_screenshot_evidence_when_enabled(
 
     monkeypatch.setenv("WEBPAGE_SCREENSHOT_AUDIT", "true")
     monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
-    monkeypatch.setattr("app.api.query.webpage_screenshot.capture_webpage_screenshots", fake_capture_webpage_screenshots)
+    monkeypatch.setattr(
+        "app.api.query.webpage_screenshot.capture_webpage_render_evidence",
+        fake_capture_webpage_render_evidence,
+    )
     monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
 
     r2 = await http.post(
@@ -593,6 +600,90 @@ async def test_query_url_adds_screenshot_evidence_when_enabled(
     body = r2.json()
     assert [item["evidence_type"] for item in body["image_reviews"]] == ["screenshot", "screenshot"]
     assert [item["review_status"] for item in body["image_reviews"]] == ["processed", "processed"]
+
+
+@pytest.mark.asyncio
+async def test_query_url_adds_rendered_footer_text_when_screenshot_audit_enabled(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+):
+    r = await http.post(
+        "/api/admin/projects",
+        headers=super_headers,
+        json={"name": "url_rendered_footer_proj", "risk_threshold": 75},
+    )
+    assert r.status_code == 200, r.text
+    pid = r.json()["id"]
+    footer_screenshot = b"footer-screenshot"
+    footer_text = (
+        "抵制不良游戏 | 拒绝盗版游戏 | 注意自我保护 | 谨防受骗上当\n"
+        "适度游戏益脑 | 沉迷游戏伤身 | 合理安排时间 | 享受健康生活\n"
+        "沪ICP备2022033446号"
+    )
+
+    async def fake_fetch_webpage_text(raw_url: str):
+        return WebpageText(
+            url="https://example.com/spa",
+            title="SPA 官网",
+            description="",
+            text="",
+        )
+
+    async def fake_capture_webpage_render_evidence(raw_url: str):
+        assert raw_url == "https://example.com/spa"
+        return SimpleNamespace(
+            rendered_text=footer_text,
+            screenshots=[
+                WebpageScreenshot(
+                    url=raw_url,
+                    media_type="image/png",
+                    content=footer_screenshot,
+                    reason="页尾合规信息截图，浏览器渲染视口 1365x768，滚动位置 3200px",
+                    label="页尾合规信息截图",
+                    width=1365,
+                    height=768,
+                    section_name=footer_text,
+                    risk_level="LOW",
+                    risk_score=0,
+                )
+            ],
+        )
+
+    async def fake_llm(db, user_content, rag_context="", image_base64=None, image_media_type="image/jpeg", **kwargs):
+        assert "【网页渲染可见文字】" in user_content
+        assert "抵制不良游戏" in user_content
+        assert "适度游戏益脑" in user_content
+        assert "沪ICP备2022033446号" in user_content
+        assert kwargs["image_inputs"] == [
+            {"base64": base64.b64encode(footer_screenshot).decode(), "media_type": "image/png"}
+        ]
+        return {
+            "risk_score": 20,
+            "risk_level": "低",
+            "violations": [],
+            "suggestions": [],
+            "rag_sources": [],
+            "summary": "rendered footer ok",
+        }
+
+    monkeypatch.setenv("WEBPAGE_SCREENSHOT_AUDIT", "true")
+    monkeypatch.setattr("app.api.query.webpage.fetch_webpage_text", fake_fetch_webpage_text)
+    monkeypatch.setattr(
+        "app.api.query.webpage_screenshot.capture_webpage_render_evidence",
+        fake_capture_webpage_render_evidence,
+    )
+    monkeypatch.setattr("app.api.query.llm.call_llm", fake_llm)
+
+    r2 = await http.post(
+        "/api/query",
+        data={"project_id": pid, "url": "https://example.com/spa"},
+    )
+
+    assert r2.status_code == 200, r2.text
+    body = r2.json()
+    assert body["summary"] == "rendered footer ok"
+    assert body["image_reviews"][0]["label"] == "页尾合规信息截图"
 
 
 @pytest.mark.asyncio

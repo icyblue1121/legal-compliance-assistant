@@ -218,10 +218,14 @@ async def submit_query(
         screenshot_audit_config = await get_config(db, "WEBPAGE_SCREENSHOT_AUDIT")
         if webpage_screenshot.screenshot_audit_enabled(screenshot_audit_config):
             try:
-                screenshot_images = await webpage_screenshot.capture_webpage_screenshots(webpage_result.url)
+                render_evidence = await webpage_screenshot.capture_webpage_render_evidence(webpage_result.url)
+                screenshot_images = render_evidence.screenshots
             except Exception as exc:
                 warnings.append(f"网页截图证据生成失败，已继续使用网页文字和候选图片审核：{exc}")
                 screenshot_images = []
+                render_evidence = None
+            if render_evidence and render_evidence.rendered_text:
+                webpage_parts.append(f"【网页渲染可见文字】\n{render_evidence.rendered_text}")
             if screenshot_images:
                 webpage_visual_evidence_count += len(screenshot_images)
                 screenshot_lines = ["【网页截图证据】"]

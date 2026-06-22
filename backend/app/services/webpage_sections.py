@@ -25,7 +25,7 @@ DEFAULT_RISK_KEYWORDS = {
 }
 
 SECTION_SELECTORS = {
-    "semantic": ["section", "article", "main > *"],
+    "semantic": ["section", "article", "main > *", "footer"],
     "attribute": [
         "[data-section]",
         "[data-block]",
@@ -36,6 +36,20 @@ SECTION_SELECTORS = {
 }
 
 NOISE_FILTERS = {"nav", "header", "footer", "sticky", "fixed", "advertisement", "banner-ad", "floating"}
+COMPLIANCE_FOOTER_KEYWORDS = {
+    "抵制不良游戏",
+    "拒绝盗版游戏",
+    "注意自我保护",
+    "谨防受骗上当",
+    "适度游戏益脑",
+    "沉迷游戏伤身",
+    "合理安排时间",
+    "享受健康生活",
+    "ICP备",
+    "公安备案",
+    "公司地址",
+    "客服邮箱",
+}
 
 RISK_LEVEL_THRESHOLD = {
     "HIGH": 90,
@@ -50,12 +64,20 @@ class PageSection:
     selector: str
     top: int
     height: int
+    text: str = ""
+    is_required: bool = False
 
 
 @dataclass(frozen=True)
 class SectionRisk:
     risk_level: str
     risk_score: int
+
+
+def contains_compliance_footer_text(text: str) -> bool:
+    """Return whether text looks like mandatory game/site footer compliance info."""
+    normalized = " ".join((text or "").split())
+    return any(keyword in normalized for keyword in COMPLIANCE_FOOTER_KEYWORDS)
 
 
 def load_risk_keywords() -> dict[str, int]:
@@ -86,9 +108,13 @@ async def detect_page_sections(page) -> list[PageSection]:
         try:
             elements = await page.query_selector_all(selector)
             for element in elements:
-                # Skip noise
                 class_name = await element.get_attribute("class") or ""
-                if any(noise in class_name.lower() for noise in NOISE_FILTERS):
+                text_content = (await element.text_content() or "").strip()
+                is_required = contains_compliance_footer_text(text_content)
+
+                # Skip generic chrome/noise, but keep mandatory compliance footers.
+                noise_context = f"{selector} {class_name}".lower()
+                if not is_required and any(noise in noise_context for noise in NOISE_FILTERS):
                     continue
 
                 # Get element position
@@ -97,7 +123,6 @@ async def detect_page_sections(page) -> list[PageSection]:
                     continue
 
                 # Get element text or name
-                text_content = await element.text_content()
                 section_name = (text_content or "").strip()[:100] if text_content else selector
 
                 sections.append(
@@ -106,6 +131,8 @@ async def detect_page_sections(page) -> list[PageSection]:
                         selector=selector,
                         top=int(box["y"]),
                         height=int(box["height"]),
+                        text=text_content,
+                        is_required=is_required,
                     )
                 )
         except Exception as e:
