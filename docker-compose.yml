@@ -14,7 +14,7 @@ services:
       context: ./backend
       dockerfile: Dockerfile
       args:
-        INSTALL_PLAYWRIGHT: "true"
+        BACKEND_DEPS_IMAGE: legal-compliance-backend-deps:local
     ports:
       - "8000:8000"
     depends_on:
