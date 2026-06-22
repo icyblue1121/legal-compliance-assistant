@@ -229,6 +229,11 @@ async def submit_query(
             if screenshot_images:
                 webpage_visual_evidence_count += len(screenshot_images)
                 screenshot_lines = ["【网页截图证据】"]
+                screenshot_dir = Path(UPLOAD_DIR) / project_id / "screenshots"
+                try:
+                    screenshot_dir.mkdir(parents=True, exist_ok=True)
+                except OSError:
+                    screenshot_dir = None
                 for index, screenshot in enumerate(screenshot_images, start=1):
                     # Build description with section info if available
                     desc = f"- 截图{index}: {screenshot.reason}"
@@ -267,6 +272,19 @@ async def submit_query(
                         review_record["risk_level"] = screenshot.risk_level
                     if screenshot.risk_score is not None:
                         review_record["risk_score"] = screenshot.risk_score
+
+                    # Persist the screenshot bytes so the captured frame can be
+                    # reproduced in the review UI; otherwise they are only sent to
+                    # the LLM transiently and lost.
+                    if screenshot_dir is not None:
+                        try:
+                            shot_name = f"{uuid.uuid4().hex}.png"
+                            with open(screenshot_dir / shot_name, "wb") as fh:
+                                fh.write(screenshot.content)
+                            saved_paths.append(str(screenshot_dir / shot_name))
+                            review_record["download_name"] = shot_name
+                        except OSError as exc:
+                            warnings.append(f"截图证据持久化失败（不影响审核）：{exc}")
 
                     image_reviews.append(review_record)
                 screenshot_lines.append(

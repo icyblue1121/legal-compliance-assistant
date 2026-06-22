@@ -12,6 +12,7 @@ import {
   List,
   Alert,
   Table,
+  Image,
 } from 'antd'
 import { DownloadOutlined, FileOutlined, WarningOutlined } from '@ant-design/icons'
 import { api } from '../../../utils/api'
@@ -22,6 +23,28 @@ function basename(p) {
   if (!p) return ''
   const parts = p.split(/[/\\]/)
   return parts[parts.length - 1] || p
+}
+
+function AuthImage({ recordId, name }) {
+  const [src, setSrc] = useState(null)
+  useEffect(() => {
+    let objectUrl
+    let cancelled = false
+    api
+      .get(`/admin/queries/${recordId}/attachments/${encodeURIComponent(name)}`, { responseType: 'blob' })
+      .then((res) => {
+        if (cancelled) return
+        objectUrl = window.URL.createObjectURL(res.data)
+        setSrc(objectUrl)
+      })
+      .catch(() => {})
+    return () => {
+      cancelled = true
+      if (objectUrl) window.URL.revokeObjectURL(objectUrl)
+    }
+  }, [recordId, name])
+  if (!src) return <Text type="secondary">加载中…</Text>
+  return <Image src={src} width={120} style={{ borderRadius: 4 }} />
 }
 
 function isHighRisk(level) {
@@ -58,11 +81,15 @@ export default function RecordDetail() {
   const attachmentRows = useMemo(() => {
     if (!row) return []
     const paths = Array.isArray(row.file_paths) ? row.file_paths : []
-    return paths.map((p, i) => ({
-      key: String(i),
-      name: basename(p),
-      path: p,
-    }))
+    // Screenshots live under .../screenshots/ and are shown in the evidence table
+    // as thumbnails, not in the user-attachment list.
+    return paths
+      .filter((p) => !String(p).includes('/screenshots/'))
+      .map((p, i) => ({
+        key: String(i),
+        name: basename(p),
+        path: p,
+      }))
   }, [row])
 
   const load = () => {
@@ -234,6 +261,9 @@ export default function RecordDetail() {
                 title: '图片',
                 key: 'image',
                 render: (_, item) => {
+                  if (item.download_name) {
+                    return <AuthImage recordId={id} name={item.download_name} />
+                  }
                   const label = item.filename || item.url || basename(item.path)
                   if (item.url) {
                     return (
