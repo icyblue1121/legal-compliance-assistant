@@ -8,6 +8,7 @@ from httpx import AsyncClient
 from app.db import AsyncSessionLocal
 from app.models.project import Project
 from app.models.query import Query
+from app.models.knowledge_file import KnowledgeFile
 
 
 @pytest.mark.asyncio
@@ -79,6 +80,120 @@ async def test_projects_forbidden_for_reviewer(
         json={"name": "x", "risk_threshold": 75},
     )
     assert r.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_knowledge_upload_accepts_md_txt_and_waits_for_manual_index(
+    http: AsyncClient,
+    super_headers: dict[str, str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    async def fail_if_indexed(file_id: str) -> None:
+        raise AssertionError("upload should not start indexing automatically")
+
+    monkeypatch.setattr("app.api.admin.knowledge.index_file_task", fail_if_indexed)
+    monkeypatch.setattr("app.api.admin.knowledge.UPLOAD_DIR", str(tmp_path))
+
+    async with AsyncSessionLocal() as db:
+        project = Project(name=f"kb-proj-{uuid.uuid4().hex[:8]}")
+        db.add(project)
+        await db.commit()
+        await db.refresh(project)
+        project_id = str(project.id)
+
+    files = [
+        ("files", ("rules.md", b"# Rules\n\n## One\ncontent", "text/markdown")),
+        ("files", ("notes.txt", b"plain text rules", "text/plain")),
+    ]
+    r = await http.post(
+        f"/api/admin/knowledge/{project_id}/upload",
+        headers=super_headers,
+        files=files,
+    )
+    assert r.status_code == 200, r.text
+    body = r.json()
+    assert [item["status"] for item in body] == ["pending", "pending"]
+
+    listed = await http.get(f"/api/admin/knowledge/{project_id}", headers=super_headers)
+    assert listed.status_code == 200, listed.text
+    rows = listed.json()
+    assert {row["file_type"] for row in rows} == {"md", "txt"}
+    assert {row["status"] for row in rows} == {"pending"}
+    assert {row["chunk_count"] for row in rows} == {0}
+
+
+@pytest.mark.asyncio
+async def test_knowledge_reindex_stores_file_chunk_mode(
+    http: AsyncClient, super_headers: dict[str, str], monkeypatch: pytest.MonkeyPatch
+):
+    indexed_ids: list[str] = []
+
+    async def fake_index(file_id: str) -> None:
+        indexed_ids.append(file_id)
+
+    monkeypatch.setattr("app.api.admin.knowledge.index_file_task", fake_index)
+
+    async with AsyncSessionLocal() as db:
+        project = Project(name=f"kb-proj-{uuid.uuid4().hex[:8]}")
+        db.add(project)
+        await db.commit()
+        await db.refresh(project)
+        kf = KnowledgeFile(
+            project_id=project.id,
+            filename="checklist.md",
+            file_type="md",
+            file_size=10,
+            storage_path="/tmp/checklist.md",
+            status="pending",
+        )
+        db.add(kf)
+        await db.commit()
+        await db.refresh(kf)
+        project_id = str(project.id)
+        file_id = str(kf.id)
+
+    r = await http.post(
+        f"/api/admin/knowledge/{project_id}/reindex/{file_id}",
+        headers=super_headers,
+        json={
+            "chunk_mode": "markdown",
+            "chunk_params": {
+                "min_chars": 200,
+                "max_chars": 900,
+                "chunk_size": 700,
+                "chunk_overlap": 80,
+                "semantic_threshold": 0.72,
+                "overlap_sentences": 2,
+            },
+        },
+    )
+    assert r.status_code == 200, r.text
+    assert indexed_ids == [file_id]
+
+    async with AsyncSessionLocal() as db:
+        refreshed = await db.get(KnowledgeFile, uuid.UUID(file_id))
+        assert refreshed.chunk_mode == "markdown"
+        assert refreshed.chunk_params == {
+            "min_chars": 200,
+            "max_chars": 900,
+            "chunk_size": 700,
+            "chunk_overlap": 80,
+            "semantic_threshold": 0.72,
+            "overlap_sentences": 2,
+        }
+        assert refreshed.status == "pending"
+
+
+@pytest.mark.asyncio
+async def test_config_schema_hides_global_chunk_strategy(
+    http: AsyncClient, super_headers: dict[str, str]
+):
+    r = await http.get("/api/admin/config", headers=super_headers)
+    assert r.status_code == 200, r.text
+    schema = r.json()["schema"]
+    assert "RAG_CHUNK_MODE" not in schema
+    assert "RAG_SEMANTIC_THRESHOLD" in schema
 
 
 @pytest.mark.asyncio

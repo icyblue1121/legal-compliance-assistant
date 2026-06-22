@@ -1,8 +1,20 @@
 import React, { useEffect, useState } from 'react'
-import { Form, Input, Button, message, Typography, Card, Switch } from 'antd'
+import { Form, Input, Button, message, Typography, Card, Switch, Tooltip, Space } from 'antd'
+import { InfoCircleOutlined } from '@ant-design/icons'
 import { api } from '../../../utils/api'
 
 const { Paragraph } = Typography
+
+function fieldLabel(key, meta) {
+  return (
+    <Space size={6}>
+      <span>{meta?.label || key}</span>
+      <Tooltip title={meta?.help || '暂无说明'}>
+        <InfoCircleOutlined style={{ color: '#8c8c8c' }} />
+      </Tooltip>
+    </Space>
+  )
+}
 
 function isBooleanConfig(meta) {
   return meta?.type === 'boolean'
@@ -106,9 +118,8 @@ export default function ConfigPage() {
             <Form.Item
               key={k}
               name={k}
-              label={schema[k]?.label || k}
+              label={fieldLabel(k, schema[k])}
               valuePropName={isBooleanConfig(schema[k]) ? 'checked' : 'value'}
-              extra={schema[k]?.help}
             >
               {isBooleanConfig(schema[k]) ? (
                 <Switch checkedChildren="开启" unCheckedChildren="关闭" />
