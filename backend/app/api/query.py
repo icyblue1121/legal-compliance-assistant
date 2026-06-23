@@ -305,10 +305,14 @@ async def submit_query(
 
     full_input = "\n\n".join(input_text_parts)
 
-    # RAG 检索
+    # RAG 检索：清单/基线类文件整份注入，其余文件走 top-k 检索（排除已整份注入的，避免重复）
     rag_chunks = []
     try:
-        rag_chunks = await knowledge.search(db, project_id, full_input)
+        inject_chunks, inject_ids = await knowledge.get_full_inject_chunks(db, project_id)
+        retrieved = await knowledge.search(
+            db, project_id, full_input, exclude_file_ids=inject_ids
+        )
+        rag_chunks = inject_chunks + retrieved
     except Exception:
         pass
     rag_context = "\n\n".join(rag_chunks)
